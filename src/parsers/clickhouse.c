@@ -667,16 +667,22 @@ void clickhouse_response_catch(char *metrics, size_t size, context_arg *carg)
 			strlcpy(X_ClickHouse_Exception_Code, cur, copy_len);
 		}
 
-		carglog(carg, L_DEBUG, "clickhouse summary %s\n", X_ClickHouse_Summary);
-		carglog(carg, L_DEBUG, "clickhouse exception code %s\n", X_ClickHouse_Exception_Code);
-		carglog(carg, L_DEBUG, "clickhouse body %s\n", metrics);
+		carglog(carg, L_DEBUG, "clickhouse: summary=%s exception_code=%s\n",
+			X_ClickHouse_Summary, X_ClickHouse_Exception_Code);
+		{
+			char preview[256];
+			carglog(carg, L_TRACE, "clickhouse: body preview=%s\n",
+				log_printable_preview(preview, sizeof(preview), metrics, metrics ? strlen(metrics) : 0));
+		}
 	}
 }
 
 void clickhouse_custom_execute_handler(char *metrics, size_t size, context_arg *carg)
 {
 	if (!strncmp(metrics, "Code:", 5)) {
-		carglog(carg, L_ERROR, "clickhouse_custom_execute_handler error %zu:\n%s\n", size, metrics);
+		char preview[256];
+		carglog(carg, L_ERROR, "clickhouse: custom execute failed size=%zu preview=%s\n",
+			size, log_printable_preview(preview, sizeof(preview), metrics, size));
 		return;
 	}
 	uint64_t cur = 0;
@@ -772,7 +778,9 @@ void clickhouse_queries_foreach(void *funcarg, void* arg)
 {
 	context_arg *carg = (context_arg*)funcarg;
 	query_node *qn = arg;
-	carglog(carg, L_DEBUG, "run datasource '%s', make '%s': '%s'\n", qn->datasource, qn->make, qn->expr);
+	carglog(carg, L_DEBUG, "clickhouse: run_query datasource=%s make=%s expr_len=%zu\n",
+		qn->datasource ? qn->datasource : "-", qn->make ? qn->make : "-",
+		qn->expr ? strlen(qn->expr) : 0);
 	char *key = malloc(255);
 	snprintf(key, 255, "(tcp://%s:%u)/custom", carg->host, htons(carg->remote_addr.sin_port));
 

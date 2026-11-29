@@ -85,7 +85,7 @@ void nginx_upstream_check_handler(char *metrics, size_t size, context_arg *carg)
 
 	while (i < size)
 	{
-		if (carg->log_level >= L_DEBUG)
+		if (carg_effective_log_level(carg) >= L_DEBUG)
 		{
 			char str[255];
 			size_t n = strcspn(metrics+i, "\n");

@@ -95,8 +95,8 @@ static void postgresql_session_timeout(uv_timer_t *timer)
 	if (!carg)
 		return;
 
-	carglog(carg, L_ERROR, "{\"fd\": %d, \"conn\": \"%s\", \"action\": \"session timeout\", \"timeout_ms\": %"u64"}\n",
-		carg->fd, carg->key, carg->timeout);
+	carglog(carg, L_WARN, "postgresql: timeout key=%s host=%s timeout_ms=%"u64"\n",
+		carg->key, carg->host[0] ? carg->host : "-", carg->timeout);
 	carg->timeout_counter++;
 	carg->parser_status = 0;
 	postgresql_error_metric_msg(carg, "timeout expired");
@@ -300,7 +300,8 @@ void postgresql_query_init(PGconn *conn, char *query, query_node *qn, context_ar
 	if (!carg->pg_queue)
 		carg->pg_queue = queue_init();
 	postgresql_query_ctx *pqctx = postgresql_query_ctx_init(carg, query, callback, database_class, qn);
-	carglog(carg, L_DEBUG, "{\"fd\": %d, \"conn\": \"%s\", \"action\": \"postgresql query init\", \"query\": \"%s\"}\n", carg->fd, carg->key, query);
+	carglog(carg, L_DEBUG, "postgresql: query_init key=%s query_len=%zu\n",
+		carg->key, query ? strlen(query) : 0);
 
 	queue_push(carg->pg_queue, pqctx);
 
@@ -1030,6 +1031,7 @@ context_arg *postgresql_create_dbcarg_from_carg(context_arg *carg, char *cargnam
 	db_carg->name = strdup(cargname);
 	db_carg->ns = strdup(ns);
 	db_carg->log_level = carg->log_level;
+	db_carg->log_level_defined = carg->log_level_defined;
 	db_carg->log_ch = carg->log_ch;
 	db_carg->data_lock = 1;
 	db_carg->pg_queue = NULL;
@@ -1536,6 +1538,8 @@ int postgresql_run(void* arg)
 	if (!data) {
 		carg->data = data = pg_data_new(PG_TYPE_PG);
 		if (!data) {
+			carglog(carg, L_ERROR, "postgresql: alloc failed key=%s host=%s error=pg_data_new\n",
+				carg->key ? carg->key : "?", carg->host);
 			if (carg->data_lock)
 				postgresql_free_failed_data_lock_child(carg);
 			return 0;
@@ -1548,13 +1552,14 @@ int postgresql_run(void* arg)
 	carg->connect_time = setrtime();
 	{
 		char *safe_url = mask_password(carg->url);
-		carglog(carg, L_DEBUG, "{\"fd\": %d, \"conn\": \"%s\", \"action\": \"connection start\", \"arg\": \"%s\"}\n",
-			carg->fd, carg->key, safe_url ? safe_url : "");
+		carglog(carg, L_DEBUG, "postgresql: connect start key=%s host=%s url=%s\n",
+			carg->key ? carg->key : "?", carg->host, safe_url ? safe_url : "-");
 		free(safe_url);
 	}
 
 	if (!conn) {
-		carglog(carg, L_ERROR, "Connection to database failed: PQconnectStart returned NULL\n");
+		carglog(carg, L_ERROR, "postgresql: connect failed key=%s host=%s error=PQconnectStart returned NULL\n",
+			carg->key ? carg->key : "?", carg->host);
 		postgresql_connect_ok(carg, 0);
 		postgresql_error_metric(NULL, carg);
 		aggregator_events_metric_add(carg, carg, NULL, "tcp", "aggregator", carg->host);

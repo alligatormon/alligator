@@ -323,8 +323,8 @@ static void vrl_http_handler(char *body, size_t size, context_arg *carg)
 			carg->parser_status = 1;
 		return;
 	}
-	carglog(carg, L_INFO, "vrl: http_request completed url='%s' status=%d body_len=%zu\n",
-		url, status, size);
+	carglog(carg, L_DEBUG, "vrl: http_request completed host=%s status=%d body_len=%zu\n",
+		carg->host[0] ? carg->host : "-", status, size);
 
 	/* Keep status 0 as the transport-failure / null sentinel; do NOT coerce it
 	 * to 200 (that made the reader treat failures as empty-body successes). */
@@ -379,7 +379,10 @@ static void vrl_http_kickoff(context_arg *parent, const char *url, uint64_t time
 	context_arg hint;
 	memset(&hint, 0, sizeof(hint));
 	hint.timeout = timeout_ms;
-	hint.log_level = parent ? parent->log_level : (ac ? ac->log_level : 0);
+	if (parent && parent->log_level_defined)
+		carg_set_log_level(&hint, parent->log_level);
+	else if (!parent && ac)
+		carg_set_log_level(&hint, ac->log_level);
 	hint.log_ch = parent ? parent->log_ch : NULL;
 	hint.log_ch_raw = parent ? parent->log_ch_raw : NULL;
 	hint.log_ch_raw_n = parent ? parent->log_ch_raw_n : 0;
@@ -396,7 +399,13 @@ static void vrl_http_kickoff(context_arg *parent, const char *url, uint64_t time
 		/* aggregator_oneshot already carg_free'd on smart_aggregator failure,
 		 * which frees key (override_key) and mesg (query). data (url_copy) is
 		 * NOT freed by carg_free — free it here. */
-		glog(L_ERROR, "vrl: http_request oneshot failed for '%s'\n", url);
+		{
+			char *mask_password(const char *u);
+			char *safe = mask_password(url);
+			glog(L_ERROR, "vrl: http_request oneshot failed url=%s\n",
+				safe ? safe : "?");
+			free(safe);
+		}
 		free(url_copy);
 		(void)vrl_http_cache_complete(url, "", 0, 0, "failure", NULL);
 	} else {

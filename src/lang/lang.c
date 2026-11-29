@@ -11,9 +11,12 @@ extern aconf *ac;
 
 void langlog(lang_options *lo, int priority, const char *format, ...)
 {
+	int level;
 	va_list args;
+
+	level = (lo && lo->log_level_defined) ? (int)lo->log_level : (ac ? ac->log_level : L_OFF);
 	va_start(args, format);
-	wrlog(NULL, NULL, lo->log_level, priority, format, args);
+	wrlog(NULL, NULL, level, priority, format, args);
 	va_end(args);
 }
 

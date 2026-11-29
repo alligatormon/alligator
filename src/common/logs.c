@@ -94,13 +94,22 @@ static size_t log_append_syslog_prefix(log_channel *ch, char *buf, size_t bufsz,
 	localtime_r(&sec, &tm_now);
 #endif
 
-	hostname[0] = '\0';
+	{
+		static char hostname_cache[256];
+		static int hostname_ready;
+
+		if (!hostname_ready) {
+			hostname_cache[0] = '\0';
 #if !defined(_WIN32)
-	if (gethostname(hostname, sizeof(hostname)) != 0)
-		hostname[0] = '\0';
+			if (gethostname(hostname_cache, sizeof(hostname_cache)) != 0)
+				hostname_cache[0] = '\0';
 #endif
-	if (!hostname[0])
-		snprintf(hostname, sizeof(hostname), "localhost");
+			if (!hostname_cache[0])
+				snprintf(hostname_cache, sizeof(hostname_cache), "localhost");
+			hostname_ready = 1;
+		}
+		snprintf(hostname, sizeof(hostname), "%s", hostname_cache);
+	}
 
 	n = snprintf(buf + off, bufsz - off,
 	    "<%d>%s %2d %02d:%02d:%02d %s alligator: ",
@@ -125,19 +134,40 @@ static const char *log_channel_time_format(log_channel *ch)
 	return "%Y-%m-%d %H:%M:%S";
 }
 
-static void log_channel_write(log_channel *ch, const char *data, size_t len)
+/* 1 = fully sent, 0 = dropped/short, -1 = hard error / bad fd */
+static int log_channel_write(log_channel *ch, const char *data, size_t len)
 {
 	ssize_t n;
+	size_t off = 0;
+	int retries = 0;
 
-	if (!ch || !data || !len || ch->socket < 0)
-		return;
+	if (!ch || !data || !len)
+		return -1;
+	if (ch->socket < 0)
+		return -1;
 
-	if (ch->dest_kind == LOG_DEST_UDP)
-		n = send(ch->socket, data, len, MSG_NOSIGNAL);
-	else
-		n = write(ch->socket, data, len);
+	while (off < len) {
+		if (ch->dest_kind == LOG_DEST_UDP)
+			n = send(ch->socket, data + off, len - off, MSG_NOSIGNAL);
+		else
+			n = write(ch->socket, data + off, len - off);
 
-	(void)n;
+		if (n < 0) {
+			if (errno == EINTR && retries < 3) {
+				retries++;
+				continue;
+			}
+			if (errno == EAGAIN || errno == EWOULDBLOCK)
+				return off ? 0 : 0;
+			return -1;
+		}
+		if (n == 0)
+			return off ? 0 : -1;
+		off += (size_t)n;
+		retries = 0;
+	}
+
+	return 1;
 }
 
 static size_t log_append_timestamp_prefix(log_channel *ch, char *buf, size_t bufsz, size_t off)
@@ -178,6 +208,25 @@ static size_t log_append_timestamp_prefix(log_channel *ch, char *buf, size_t buf
 	return off;
 }
 
+static size_t log_append_level_prefix(char *buf, size_t bufsz, size_t off, int priority)
+{
+	char *level;
+	int n;
+
+	if (off >= bufsz)
+		return off;
+
+	level = get_log_level_by_id((uint64_t)priority);
+	if (!level)
+		level = "unknown";
+
+	n = snprintf(buf + off, bufsz - off, "level=%s ", level);
+	if (n > 0 && (size_t)n < bufsz - off)
+		off += (size_t)n;
+
+	return off;
+}
+
 static size_t log_append_context_prefix(log_channel *ch, context_arg *carg, char *buf, size_t bufsz, size_t off)
 {
 	const char *ctx;
@@ -201,74 +250,146 @@ static size_t log_append_context_prefix(log_channel *ch, context_arg *carg, char
 	return off;
 }
 
-static char *log_format_line_alloc(log_channel *ch, context_arg *carg, int priority,
-    const char *format, va_list args, size_t *outlen)
+/* Collapse CR/LF inside a message body so one logical event stays one physical
+ * line. Keeps a single trailing '\n' when present. */
+static void log_sanitize_line_body(char *msg, size_t len)
 {
-	char stack[8192];
+	size_t end;
+	size_t i;
+
+	if (!msg || !len)
+		return;
+
+	end = len;
+	if (msg[end - 1] == '\n')
+		end--;
+
+	for (i = 0; i < end; i++) {
+		if (msg[i] == '\n' || msg[i] == '\r')
+			msg[i] = ' ';
+	}
+}
+
+#define LOG_LINE_STACK_SZ 2048
+
+/*
+ * Format a diagnostic line. Prefer caller-provided stack buffer; malloc only
+ * when the formatted line does not fit. *heap_owned is 1 when the return value
+ * must be freed by the caller.
+ */
+static char *log_format_line(log_channel *ch, context_arg *carg, int priority,
+    const char *format, va_list args, char *stack, size_t stacksz,
+    size_t *outlen, int *heap_owned)
+{
 	va_list args2;
-	int msglen;
 	size_t off = 0;
+	int msglen;
 	char *buf;
-	size_t cap = 8192;
+	size_t cap;
+
+	if (heap_owned)
+		*heap_owned = 0;
+	if (!stack || stacksz < 64)
+		return NULL;
+
+	if (log_channel_form(ch) == FORM_SYSLOG) {
+		off = log_append_syslog_prefix(ch, stack, stacksz, off, priority);
+		off = log_append_level_prefix(stack, stacksz, off, priority);
+		off = log_append_context_prefix(ch, carg, stack, stacksz, off);
+	} else {
+		off = log_append_timestamp_prefix(ch, stack, stacksz, off);
+		off = log_append_level_prefix(stack, stacksz, off, priority);
+		off = log_append_context_prefix(ch, carg, stack, stacksz, off);
+	}
+
+	/* Prefix itself overflowed the stack probe — fall through to heap. */
+	if (off + 1 >= stacksz)
+		goto heap_path;
 
 	va_copy(args2, args);
-	msglen = vsnprintf(stack, sizeof(stack), format, args2);
+	msglen = vsnprintf(stack + off, stacksz - off, format, args2);
 	va_end(args2);
 	if (msglen < 0)
 		return NULL;
 
-	buf = malloc(cap);
-	if (!buf)
-		return NULL;
-
-	if (log_channel_form(ch) == FORM_SYSLOG) {
-		off = log_append_syslog_prefix(ch, buf, cap, off, priority);
-		off = log_append_context_prefix(ch, carg, buf, cap, off);
-	} else {
-		off = log_append_timestamp_prefix(ch, buf, cap, off);
-		off = log_append_context_prefix(ch, carg, buf, cap, off);
+	if ((size_t)msglen < stacksz - off) {
+		log_sanitize_line_body(stack + off, (size_t)msglen);
+		if (outlen)
+			*outlen = off + (size_t)msglen;
+		return stack;
 	}
 
-	if ((size_t)msglen >= cap - off)
+heap_path:
+	/* Recompute prefix length into a temporary, then allocate exact size. */
 	{
-		cap = off + (size_t)msglen + 1;
-		{
-			char *grown = realloc(buf, cap);
-			if (!grown)
-			{
-				free(buf);
-				return NULL;
-			}
-			buf = grown;
+		char pfx[512];
+		size_t poff = 0;
+
+		if (log_channel_form(ch) == FORM_SYSLOG) {
+			poff = log_append_syslog_prefix(ch, pfx, sizeof(pfx), poff, priority);
+			poff = log_append_level_prefix(pfx, sizeof(pfx), poff, priority);
+			poff = log_append_context_prefix(ch, carg, pfx, sizeof(pfx), poff);
+		} else {
+			poff = log_append_timestamp_prefix(ch, pfx, sizeof(pfx), poff);
+			poff = log_append_level_prefix(pfx, sizeof(pfx), poff, priority);
+			poff = log_append_context_prefix(ch, carg, pfx, sizeof(pfx), poff);
 		}
-	}
-
-	/* vsnprintf() returns the untruncated length. Copy from the stack
-	 * only when the message fit; otherwise format again into the heap. */
-	if ((size_t)msglen < sizeof(stack))
-	{
-		memcpy(buf + off, stack, (size_t)msglen);
-		off += (size_t)msglen;
-	}
-	else
-	{
-		int n;
 
 		va_copy(args2, args);
-		n = vsnprintf(buf + off, cap - off, format, args2);
+		msglen = vsnprintf(NULL, 0, format, args2);
 		va_end(args2);
-		if (n < 0)
-		{
+		if (msglen < 0)
+			return NULL;
+
+		cap = poff + (size_t)msglen + 1;
+		buf = malloc(cap);
+		if (!buf)
+			return NULL;
+
+		if (poff)
+			memcpy(buf, pfx, poff);
+		off = poff;
+
+		va_copy(args2, args);
+		msglen = vsnprintf(buf + off, cap - off, format, args2);
+		va_end(args2);
+		if (msglen < 0) {
 			free(buf);
 			return NULL;
 		}
-		off += (size_t)n;
+		log_sanitize_line_body(buf + off, (size_t)msglen);
+		off += (size_t)msglen;
+		if (outlen)
+			*outlen = off;
+		if (heap_owned)
+			*heap_owned = 1;
+		return buf;
 	}
+}
 
+static char *log_format_line_alloc(log_channel *ch, context_arg *carg, int priority,
+    const char *format, va_list args, size_t *outlen)
+{
+	char stack[LOG_LINE_STACK_SZ];
+	int owned = 0;
+	size_t len = 0;
+	char *line;
+	char *copy;
+
+	line = log_format_line(ch, carg, priority, format, args, stack, sizeof(stack), &len, &owned);
+	if (!line)
+		return NULL;
 	if (outlen)
-		*outlen = off;
+		*outlen = len;
+	if (owned)
+		return line;
 
-	return buf;
+	copy = malloc(len ? len : 1);
+	if (!copy)
+		return NULL;
+	if (len)
+		memcpy(copy, line, len);
+	return copy;
 }
 
 static char *log_format_raw_plain_alloc(log_channel *ch, const char *data, size_t len, size_t *outlen)
@@ -367,17 +488,28 @@ static void log_channel_sink_write(log_channel *ch, const char *data, size_t len
 		return;
 	}
 
-	rc = 0;
-	log_channel_write(ch, data, len);
-	/* FD/UDP path has no status — count as sent */
-	(void)rc;
-	log_channel_account(ch, kind, "sent", NULL);
+	rc = log_channel_write(ch, data, len);
+	if (rc > 0)
+		log_channel_account(ch, kind, "sent", NULL);
+	else if (rc == 0)
+		log_channel_account(ch, kind, "dropped", "write");
+	else
+		log_channel_account(ch, kind, "error", "write");
+}
+
+static uint8_t log_acct_prom_sent;
+static uint8_t log_acct_prom_dropped;
+static uint8_t log_acct_prom_errors;
+
+void log_channel_account_flush(void)
+{
+	/* Kept for API stability; accounting is immediate (no batch buffer). */
 }
 
 void log_channel_account(const log_channel *ch, const char *kind, const char *result, const char *reason)
 {
 	static int busy;
-	char *cname;
+	const char *cname;
 	int64_t one = 1;
 	int saved_carg_level;
 	int saved_ac_level;
@@ -388,8 +520,7 @@ void log_channel_account(const log_channel *ch, const char *kind, const char *re
 		kind = "unknown";
 	cname = (ch && ch->name && ch->name[0]) ? ch->name : "default";
 
-	/* metric_update may carglog(TRACE); wrlog would account again → recurse.
-	 * carg->log_level==0 means "use ac->log_level", so force both off. */
+	/* metric_update may carglog(TRACE); wrlog would account again → recurse. */
 	busy = 1;
 	saved_carg_level = ac->system_carg->log_level;
 	saved_ac_level = ac->log_level;
@@ -397,24 +528,33 @@ void log_channel_account(const log_channel *ch, const char *kind, const char *re
 	ac->log_level = L_OFF;
 
 	if (!strcmp(result, "sent")) {
-		namespace_metric_family_set_prom_type(ac->system_carg,
-			"alligator_log_channel_sent_total", METRIC_TYPE_COUNTER);
+		if (!log_acct_prom_sent) {
+			namespace_metric_family_set_prom_type(ac->system_carg,
+				"alligator_log_channel_sent_total", METRIC_TYPE_COUNTER);
+			log_acct_prom_sent = 1;
+		}
 		metric_update_labels2("alligator_log_channel_sent_total", &one, DATATYPE_INT,
-			ac->system_carg, "channel", cname, "kind", (char *)kind);
+			ac->system_carg, "channel", (char *)cname, "kind", (char *)kind);
 	} else if (!strcmp(result, "dropped")) {
 		if (!reason || !reason[0])
 			reason = "unknown";
-		namespace_metric_family_set_prom_type(ac->system_carg,
-			"alligator_log_channel_dropped_total", METRIC_TYPE_COUNTER);
+		if (!log_acct_prom_dropped) {
+			namespace_metric_family_set_prom_type(ac->system_carg,
+				"alligator_log_channel_dropped_total", METRIC_TYPE_COUNTER);
+			log_acct_prom_dropped = 1;
+		}
 		metric_update_labels3("alligator_log_channel_dropped_total", &one, DATATYPE_INT,
-			ac->system_carg, "channel", cname, "kind", (char *)kind, "reason", (char *)reason);
+			ac->system_carg, "channel", (char *)cname, "kind", (char *)kind, "reason", (char *)reason);
 	} else if (!strcmp(result, "error")) {
 		if (!reason || !reason[0])
 			reason = "unknown";
-		namespace_metric_family_set_prom_type(ac->system_carg,
-			"alligator_log_channel_errors_total", METRIC_TYPE_COUNTER);
+		if (!log_acct_prom_errors) {
+			namespace_metric_family_set_prom_type(ac->system_carg,
+				"alligator_log_channel_errors_total", METRIC_TYPE_COUNTER);
+			log_acct_prom_errors = 1;
+		}
 		metric_update_labels3("alligator_log_channel_errors_total", &one, DATATYPE_INT,
-			ac->system_carg, "channel", cname, "kind", (char *)kind, "reason", (char *)reason);
+			ac->system_carg, "channel", (char *)cname, "kind", (char *)kind, "reason", (char *)reason);
 	}
 
 	ac->system_carg->log_level = saved_carg_level;
@@ -459,7 +599,7 @@ static int log_channel_open_dest(log_channel *ch, char *dest)
 		ch->dest_kind = LOG_DEST_UDP;
 
 		if (connect(ch->socket, (struct sockaddr *)&ch->soaddr, sizeof(ch->soaddr)) < 0) {
-			glog(L_ERROR, "log udp connect failed host %s port %d: %s\n",
+			glog(L_ERROR, "log: udp_connect_failed host=%s port=%d error=%s\n",
 				ch->host ? ch->host : "?", ch->port, strerror(errno));
 			ch->socket = fileno(stdout);
 			ch->dest_kind = LOG_DEST_FD;
@@ -511,8 +651,15 @@ static int log_channel_open_dest(log_channel *ch, char *dest)
 			return 0;
 		}
 
-		ch->socket = open(hi->host, O_WRONLY|O_APPEND|O_CREAT|O_NONBLOCK, S_IRUSR|S_IWUSR|S_IRGRP|S_IROTH);
+		ch->socket = open(hi->host, O_WRONLY|O_APPEND|O_CREAT, S_IRUSR|S_IWUSR|S_IRGRP|S_IROTH);
 		ch->dest_kind = LOG_DEST_FD;
+		if (ch->socket < 0) {
+			fprintf(stderr, "log file: open failed path=%s error=%s\n",
+				hi->host ? hi->host : "?", strerror(errno));
+			log_channel_account(ch, "diag", "error", "open");
+			ch->socket = fileno(stderr);
+			ch->dest_kind = LOG_DEST_FD;
+		}
 		url_free(hi);
 	} else {
 		ch->socket = fileno(stdout);
@@ -656,7 +803,7 @@ static void log_channel_list_append(log_channel ***list, size_t *n, size_t *cap,
 		ncap = *cap ? *cap * 2 : 4;
 		nl = realloc(*list, ncap * sizeof(*nl));
 		if (!nl) {
-			glog(L_WARN, "log_channel list: realloc OOM, skipping channel '%s'\n",
+			glog(L_ERROR, "log: channel_list realloc failed channel=%s\n",
 			    ch->name ? ch->name : "?");
 			return;
 		}
@@ -698,7 +845,7 @@ static void log_channel_list_add_name(log_channel ***list, size_t *n, size_t *ca
 		return;
 	buf = strdup(name);
 	if (!buf) {
-		glog(L_WARN, "%s: strdup OOM for log channel name, skipping\n",
+		glog(L_ERROR, "log: channel_list strdup failed what=%s\n",
 		    what ? what : "log_channel");
 		return;
 	}
@@ -1173,29 +1320,100 @@ void log_channels_generate_conf(json_t *dst)
 	json_object_set_new(dst, "log_channel", arr);
 }
 
-uint64_t get_log_level_by_name(const char *val, size_t len) {
-	uint64_t level = L_OFF;
+static int log_level_name_eq(const char *val, size_t len, const char *name)
+{
+	size_t nlen;
+
+	if (!val || !name)
+		return 0;
+	nlen = strlen(name);
+	if (len != nlen)
+		return 0;
+	return !strncasecmp(val, name, nlen);
+}
+
+int log_level_parse(const char *val, size_t len, int *out)
+{
+	uint64_t level;
+
+	if (!val || !out)
+		return 0;
+	if (!len)
+		len = strlen(val);
+
 	if (sisdigit(val)) {
 		level = strtoull(val, NULL, 10);
-	} else {
-		if (!strncasecmp(val, "off", 3)) {
-			level = L_OFF;
-		} else if (!strncasecmp(val, "fatal", 5)) {
-			level = L_FATAL;
-		} else if (!strncasecmp(val, "error", 5)) {
-			level = L_ERROR;
-		} else if (!strncasecmp(val, "warn", 4)) {
-			level = L_WARN;
-		} else if (!strncasecmp(val, "info", 4)) {
-			level = L_INFO;
-		} else if (!strncasecmp(val, "debug", 5)) {
-			level = L_DEBUG;
-		} else if (!strncasecmp(val, "trace", 5)) {
-			level = L_TRACE;
-		}
+		if (level > L_TRACE)
+			return 0;
+		*out = (int)level;
+		return 1;
 	}
 
+	if (log_level_name_eq(val, len, "off")) {
+		*out = L_OFF;
+		return 1;
+	}
+	if (log_level_name_eq(val, len, "fatal")) {
+		*out = L_FATAL;
+		return 1;
+	}
+	if (log_level_name_eq(val, len, "error")) {
+		*out = L_ERROR;
+		return 1;
+	}
+	if (log_level_name_eq(val, len, "warn") || log_level_name_eq(val, len, "warning")) {
+		*out = L_WARN;
+		return 1;
+	}
+	if (log_level_name_eq(val, len, "info")) {
+		*out = L_INFO;
+		return 1;
+	}
+	if (log_level_name_eq(val, len, "debug")) {
+		*out = L_DEBUG;
+		return 1;
+	}
+	if (log_level_name_eq(val, len, "trace")) {
+		*out = L_TRACE;
+		return 1;
+	}
+
+	return 0;
+}
+
+uint64_t get_log_level_by_name(const char *val, size_t len) {
+	int level;
+
+	if (!log_level_parse(val, len, &level))
+		return L_OFF;
+	return (uint64_t)level;
+}
+
+int carg_effective_log_level(const context_arg *carg)
+{
+	int level;
+
+	if (carg && carg->log_level_defined)
+		level = carg->log_level;
+	else
+		level = ac ? ac->log_level : L_OFF;
+	if (level < L_OFF)
+		level = L_OFF;
+	if (level > L_TRACE)
+		level = L_TRACE;
 	return level;
+}
+
+void carg_set_log_level(context_arg *carg, int level)
+{
+	if (!carg)
+		return;
+	if (level < L_OFF)
+		level = L_OFF;
+	if (level > L_TRACE)
+		level = L_TRACE;
+	carg->log_level = level;
+	carg->log_level_defined = 1;
 }
 
 char* get_log_level_by_id(uint64_t id) {
@@ -1473,8 +1691,10 @@ void wrlog(log_channel *ch, context_arg *carg, int level, int priority, const ch
 	}
 
 	{
+		char stack[LOG_LINE_STACK_SZ];
 		char *payload = NULL;
 		size_t len = 0;
+		int owned = 0;
 		va_list args_copy;
 
 		if (log_channel_format_json(ch))
@@ -1482,16 +1702,23 @@ void wrlog(log_channel *ch, context_arg *carg, int level, int priority, const ch
 			va_copy(args_copy, args);
 			payload = log_json_format_doc(ch, carg, priority, format, args_copy, &len);
 			va_end(args_copy);
+			owned = 1;
 		}
 		else
-			payload = log_format_line_alloc(ch, carg, priority, format, args, &len);
+			payload = log_format_line(ch, carg, priority, format, args, stack, sizeof(stack), &len, &owned);
 
 		if (payload && len) {
-			log_channel_write(ch, payload, len);
-			log_channel_account(ch, "diag", "sent", NULL);
+			int rc = log_channel_write(ch, payload, len);
+			if (rc > 0)
+				log_channel_account(ch, "diag", "sent", NULL);
+			else if (rc == 0)
+				log_channel_account(ch, "diag", "dropped", "write");
+			else
+				log_channel_account(ch, "diag", "error", "write");
 		} else if (!payload)
 			log_channel_account(ch, "diag", "error", "serialize");
-		free(payload);
+		if (owned)
+			free(payload);
 	}
 }
 
@@ -1504,9 +1731,26 @@ log_channel *log_channel_for_context(context_arg *carg)
 
 void glog(int priority, const char *format, ...)
 {
+	int level = ac ? ac->log_level : L_OFF;
 	va_list args;
+
+	if (level > L_TRACE)
+		level = L_TRACE;
 	va_start(args, format);
-	wrlog(NULL, NULL, ac->log_level, priority, format, args);
+	wrlog(NULL, NULL, level, priority, format, args);
+	va_end(args);
+}
+
+void glog_force(int priority, const char *format, ...)
+{
+	va_list args;
+
+	if (priority < L_FATAL)
+		priority = L_FATAL;
+	if (priority > L_TRACE)
+		priority = L_TRACE;
+	va_start(args, format);
+	wrlog(NULL, NULL, priority, priority, format, args);
 	va_end(args);
 }
 
@@ -1557,7 +1801,11 @@ const char *log_printable_preview(char *dst, size_t dstsz, const char *src, size
 
 	if (srclen >= dstsz)
 		srclen = dstsz - 1;
-	memcpy(dst, src, srclen);
+	for (i = 0; i < srclen; i++) {
+		unsigned char c = (unsigned char)src[i];
+		/* Keep one physical log line: collapse CR/LF in previews. */
+		dst[i] = (c == '\n' || c == '\r') ? ' ' : (char)c;
+	}
 	dst[srclen] = '\0';
 	return dst;
 }

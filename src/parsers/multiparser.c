@@ -108,10 +108,8 @@ void do_http_post(char *buf, size_t len, string *response, http_reply_data* http
 			carg && carg->host[0] ? carg->host : "-");
 		if (body && body_len)
 			carg_or_glog(carg, L_TRACE,
-				"http push metrics body (%zu bytes, preview up to 4096):\n%.*s\n",
-				body_len,
-				(int)(body_len > 4096 ? 4096 : body_len),
-				body);
+				"http: push_metrics_body key=%s body_len=%zu\n",
+				carg && carg->key ? carg->key : "-", body_len);
 		multicollector(http_data, NULL, 0, carg);
 		if (carg->pg_http_status == 400)
 			string_cat(response, HANDLER_400, strlen(HANDLER_400));

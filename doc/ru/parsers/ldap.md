@@ -42,7 +42,7 @@ tcp://127.0.0.1:389/cn=Monitor
 dn: olcDatabase={1}monitor,cn=config
 changetype: modify
 replace: olcAccess
-olcAccess: to * by dn.exact="uid=test,ou=users,dc=corpmail,dc=ru" read by * none
+olcAccess: to * by dn.exact="uid=test,ou=users,dc=example,dc=com" read by * none
 -
 EOF
 ```
@@ -51,7 +51,7 @@ EOF
 
 ```
 ldapsearch -x -H ldap://127.0.0.1:389 \
-  -D 'uid=test,ou=users,dc=corpmail,dc=ru' -w '...' \
+  -D 'uid=test,ou=users,dc=example,dc=com' -w '...' \
   -b 'cn=Monitor' '(objectClass=monitorCounterObject)' monitorCounter
 ```
 

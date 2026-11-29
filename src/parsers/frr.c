@@ -814,6 +814,7 @@ static int frr_exec_cmd(context_arg *carg, const char *sock_dir, const char *dae
 	memset(&hint, 0, sizeof(hint));
 	hint.timeout = carg->timeout ? carg->timeout : 20000;
 	hint.log_level = carg->log_level;
+	hint.log_level_defined = carg->log_level_defined;
 	hint.log_ch = carg->log_ch;
 	hint.log_ch_raw = carg->log_ch_raw;
 	hint.log_ch_raw_n = carg->log_ch_raw_n;

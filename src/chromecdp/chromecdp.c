@@ -78,6 +78,7 @@ typedef struct chromecdp_state {
 	uv_loop_t      *loop;
 
 	int             log_level;        /* L_OFF / L_INFO / L_DEBUG / L_TRACE */
+	uint8_t         log_level_defined;
 } chromecdp_state;
 
 static chromecdp_state g_cdp_state;
@@ -88,17 +89,21 @@ static int             g_chromecdp_shutdown;
 void cslog(int priority, const char *format, ...)
 {
 	chromecdp_state *cs = &g_cdp_state;
+	int level;
 	va_list args;
 
-	if (cs->log_level < priority)
+	level = cs->log_level_defined ? cs->log_level : (ac ? ac->log_level : L_OFF);
+	if (level > L_TRACE)
+		level = L_TRACE;
+	if (level < priority)
 		return;
 	va_start(args, format);
-	wrlog(NULL, NULL, cs->log_level, priority, format, args);
+	wrlog(NULL, NULL, level, priority, format, args);
 	va_end(args);
 }
 
 static const char *cdp_extract_scalar(const char *key, json_t *value);
-static int chromecdp_parse_log_level_json(json_t *value);
+static int chromecdp_parse_log_level_json(json_t *value, int *out);
 static context_arg *cdp_make_carg(json_t *config);
 static void cdp_free_carg(context_arg *carg);
 static void chromecdp_begin_crawl_cycle(chromecdp_state *cs);
@@ -481,12 +486,17 @@ static context_arg *cdp_make_carg(json_t *config)
 		carg->ttl = ac->ttl;
 	}
 
-	/* log_level: per-URL override (from URL block), else module default */
+	/* log_level: per-URL override; else non-zero module default.
+	 * Module L_OFF (unset) must not set log_level_defined — that would silence
+	 * carglog instead of inheriting ac->log_level (legacy 0 = inherit). */
 	json_t *json_ll = json_object_get(config, "log_level");
-	if (json_ll)
-		carg->log_level = chromecdp_parse_log_level_json(json_ll);
-	else
-		carg->log_level = g_cdp_state.log_level;
+	if (json_ll) {
+		int parsed;
+		if (chromecdp_parse_log_level_json(json_ll, &parsed))
+			carg_set_log_level(carg, parsed);
+	} else if (g_cdp_state.log_level_defined) {
+		carg_set_log_level(carg, g_cdp_state.log_level);
+	}
 
 	return carg;
 }
@@ -548,12 +558,15 @@ static int chromecdp_launch_chrome(void)
 
 	cs->chrome_stdio[0].flags = UV_IGNORE;
 	cs->chrome_stdio[1].flags = UV_IGNORE;
-	/* Inherit stderr only when log_level >= info, otherwise suppress Chrome noise */
-	if (cs->log_level >= L_INFO) {
-		cs->chrome_stdio[2].flags = UV_INHERIT_FD;
-		cs->chrome_stdio[2].data.fd = 2;
-	} else {
-		cs->chrome_stdio[2].flags = UV_IGNORE;
+	/* Inherit stderr only when effective module level >= info. */
+	{
+		int eff = cs->log_level_defined ? cs->log_level : (ac ? ac->log_level : L_OFF);
+		if (eff >= L_INFO) {
+			cs->chrome_stdio[2].flags = UV_INHERIT_FD;
+			cs->chrome_stdio[2].data.fd = 2;
+		} else {
+			cs->chrome_stdio[2].flags = UV_IGNORE;
+		}
 	}
 
 	uv_process_options_t opts;
@@ -924,21 +937,34 @@ static const char *cdp_extract_scalar(const char *key, json_t *value)
 	return NULL;
 }
 
-static int chromecdp_parse_log_level_json(json_t *value)
+/* Returns 1 and sets *out on success; 0 keeps previous / inherit. */
+static int chromecdp_parse_log_level_json(json_t *value, int *out)
 {
 	const char *s;
 
-	if (!value)
-		return L_OFF;
-	if (json_is_string(value))
-		return (int)get_log_level_by_name(json_string_value(value),
-		                                  json_string_length(value));
-	if (json_is_integer(value))
-		return (int)json_integer_value(value);
+	if (!value || !out)
+		return 0;
+	if (json_is_string(value)) {
+		if (!log_level_parse(json_string_value(value), json_string_length(value), out)) {
+			glog(L_ERROR, "chromecdp: unknown log_level '%s', keeping previous\n",
+				json_string_value(value));
+			return 0;
+		}
+		return 1;
+	}
+	if (json_is_integer(value)) {
+		*out = (int)json_integer_value(value);
+		return 1;
+	}
 	s = cdp_extract_scalar("log_level", value);
-	if (s)
-		return (int)get_log_level_by_name(s, strlen(s));
-	return L_OFF;
+	if (s) {
+		if (!log_level_parse(s, strlen(s), out)) {
+			glog(L_ERROR, "chromecdp: unknown log_level '%s', keeping previous\n", s);
+			return 0;
+		}
+		return 1;
+	}
+	return 0;
 }
 
 void cdp_insert(json_t *root)
@@ -1048,7 +1074,11 @@ void cdp_insert(json_t *root)
 
 		/* log_level — off/info/debug/trace or L_* integer */
 		if (!strcmp(key, "log_level")) {
-			g_cdp_state.log_level = chromecdp_parse_log_level_json(value);
+			int parsed;
+			if (chromecdp_parse_log_level_json(value, &parsed)) {
+				g_cdp_state.log_level = parsed;
+				g_cdp_state.log_level_defined = 1;
+			}
 			continue;
 		}
 
@@ -1167,6 +1197,11 @@ void cdp_done(void)
 int chromecdp_config_log_level(void)
 {
 	return g_cdp_state.log_level;
+}
+
+int chromecdp_config_log_level_defined(void)
+{
+	return g_cdp_state.log_level_defined ? 1 : 0;
 }
 
 int chromecdp_config_concurrency(void)

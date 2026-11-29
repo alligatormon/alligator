@@ -167,7 +167,7 @@ void haproxy_pools_handler(char *metrics, size_t size, context_arg *carg)
 
 	char* total = strstr(metrics, "\nTotal");
 	if (!total) {
-		carglog(carg, L_WARN, "haproxy pools parse: missing Total section in payload\n");
+		carglog(carg, L_ERROR, "haproxy: parse failed reason=missing_total\n");
 		return;
 	}
 

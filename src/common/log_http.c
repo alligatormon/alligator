@@ -253,7 +253,7 @@ static context_arg *log_http_tls_carg_ensure(log_http_sink *sink)
 	carg->key = strdup(sink->host ? sink->host : "log-http");
 	if (sink->host)
 		snprintf(carg->host, sizeof(carg->host), "%s", sink->host);
-	carg->log_level = L_INFO;
+	carg_set_log_level(carg, L_INFO);
 	carg->data = sink;
 	carg->tls = 1;
 	sink->tls_carg = carg;

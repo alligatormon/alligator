@@ -127,11 +127,18 @@ void action_push(json_t *action)
 	json_t *jlog_level = json_object_get(action, "log_level");
 	if (jlog_level)
 	{
-		an->log_level_defined = 1;
-		if (json_typeof(jlog_level) == JSON_STRING)
-			an->log_level = (int)get_log_level_by_name(json_string_value(jlog_level), json_string_length(jlog_level));
-		else
+		if (json_typeof(jlog_level) == JSON_STRING) {
+			int parsed;
+			if (log_level_parse(json_string_value(jlog_level), json_string_length(jlog_level), &parsed)) {
+				an->log_level = parsed;
+				an->log_level_defined = 1;
+			} else
+				glog(L_ERROR, "action: unknown log_level '%s', ignoring\n",
+					json_string_value(jlog_level));
+		} else {
 			an->log_level = (int)json_integer_value(jlog_level);
+			an->log_level_defined = 1;
+		}
 	}
 
 	json_t *jlog_channel = json_object_get(action, "log_channel");

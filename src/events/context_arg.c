@@ -1262,10 +1262,16 @@ context_arg* context_arg_json_fill(json_t *root, host_aggregator_info *hi, void 
 	}
 
 	json_t *json_log_level = json_object_get(root, "log_level");
-	if (json_log_level && json_typeof(json_log_level) == JSON_STRING)
-		carg->log_level = get_log_level_by_name(json_string_value(json_log_level), json_string_length(json_log_level));
-	else if (json_log_level)
-		carg->log_level = json_integer_value(json_log_level);
+	if (json_log_level && json_typeof(json_log_level) == JSON_STRING) {
+		int parsed;
+		if (log_level_parse(json_string_value(json_log_level), json_string_length(json_log_level), &parsed))
+			carg_set_log_level(carg, parsed);
+		else
+			glog(L_ERROR, "context: unknown log_level '%s', keeping inherit\n",
+				json_string_value(json_log_level));
+	} else if (json_log_level) {
+		carg_set_log_level(carg, (int)json_integer_value(json_log_level));
+	}
 
 	/* Vector-compatible multiline on aggregate (shared by mtail/grok/vrl). */
 	{
@@ -1487,7 +1493,7 @@ context_arg* context_arg_json_fill(json_t *root, host_aggregator_info *hi, void 
 
 void carglog(context_arg *carg, int priority, const char *format, ...)
 {
-	int level = carg && carg->log_level ? carg->log_level : ac->log_level;
+	int level = carg_effective_log_level(carg);
 	log_channel *ch = log_channel_for_context(carg);
 	if (level < priority)
 		return;
@@ -1646,7 +1652,7 @@ void carg_or_glog(context_arg *carg, int priority, const char *format, ...)
 		return;
 	}
 
-	int level = carg->log_level ? carg->log_level : ac->log_level;
+	int level = carg_effective_log_level(carg);
 	log_channel *ch = log_channel_for_context(carg);
 	if (level < priority) {
 		va_end(args);

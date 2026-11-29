@@ -21,6 +21,7 @@ typedef struct lang_options {
 	uint8_t carg_allocated;
 	uv_thread_t *th;
 	uint64_t log_level;
+	uint8_t log_level_defined;
 	int serializer;
 	int conf;
 	char *query;

@@ -42,7 +42,7 @@ If alligator logs `bind_ok=1 search_ok=0` with `openldap_search_result_code` **5
 dn: olcDatabase={1}monitor,cn=config
 changetype: modify
 replace: olcAccess
-olcAccess: to * by dn.exact="uid=test,ou=users,dc=corpmail,dc=ru" read by * none
+olcAccess: to * by dn.exact="uid=test,ou=users,dc=example,dc=com" read by * none
 -
 EOF
 ```
@@ -51,7 +51,7 @@ Confirm with:
 
 ```
 ldapsearch -x -H ldap://127.0.0.1:389 \
-  -D 'uid=test,ou=users,dc=corpmail,dc=ru' -w '...' \
+  -D 'uid=test,ou=users,dc=example,dc=com' -w '...' \
   -b 'cn=Monitor' '(objectClass=monitorCounterObject)' monitorCounter
 ```
 

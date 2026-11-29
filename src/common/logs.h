@@ -54,6 +54,12 @@ typedef struct log_channel {
 
 char* get_log_level_by_id(uint64_t id);
 uint64_t get_log_level_by_name(const char *val, size_t len);
+/* Exact name/number parse. Returns 1 and sets *out on success, else 0. */
+int log_level_parse(const char *val, size_t len, int *out);
+/* Effective diagnostic level for carg (respects log_level_defined; else ac->log_level). */
+int carg_effective_log_level(const struct context_arg *carg);
+/* Set context level and mark it as explicitly configured (including L_OFF). */
+void carg_set_log_level(struct context_arg *carg, int level);
 void log_channels_init(void);
 void log_channels_free(void);
 log_channel *log_channel_default(void);
@@ -85,11 +91,14 @@ void log_channel_write_raw_kind(log_channel *ch, struct context_arg *carg, const
 void log_channel_write_document(log_channel *ch, struct context_arg *carg, json_t *doc);
 void log_channel_write_document_kind(log_channel *ch, struct context_arg *carg, json_t *doc, const char *kind);
 void log_channel_account(const log_channel *ch, const char *kind, const char *result, const char *reason);
+/* Flush batched alligator_log_channel_sent_total deltas into the metric tree. */
+void log_channel_account_flush(void);
 int context_allows_raw_log(const struct context_arg *carg);
-/* Copy src into dst for diagnostic logs. Printable ASCII (plus tab/CR/LF) is
- * kept; if any other byte is present dst is "[binary N bytes]", or
- * "[binary HTTP/2 N bytes]" when the buffer looks like an HTTP/2 frame stream
- * (avoids empty '' previews from NUL length octets). */
+/* Copy src into dst for diagnostic logs. Printable ASCII (plus tab) is kept;
+ * CR/LF are collapsed to spaces so a preview cannot split a log line. If any
+ * other byte is present dst is "[binary N bytes]", or "[binary HTTP/2 N bytes]"
+ * when the buffer looks like an HTTP/2 frame stream (avoids empty '' previews
+ * from NUL length octets). */
 const char *log_printable_preview(char *dst, size_t dstsz, const char *src, size_t srclen);
 
 /*
@@ -102,6 +111,8 @@ const char *log_printable_preview(char *dst, size_t dstsz, const char *src, size
  * cslog        — Chrome CDP subsystem; uses chromecdp log_level (see chromecdp.h).
  */
 void glog(int priority, const char *format, ...);
+/* Like glog but always emits (gate level == priority). For dry-run / forced diagnostics. */
+void glog_force(int priority, const char *format, ...);
 void log_channels_config_json(json_t *value);
 void log_channels_generate_conf(json_t *dst);
 void log_channel_set_kafka(log_channel *ch, const char *kafka_key, json_t *kafka_options);

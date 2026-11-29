@@ -826,11 +826,17 @@ static rev_status ocsp_fetch_once(X509 *cert, X509 *issuer, const char *url,
 	start = uv_now(loop);
 	memset(&hint, 0, sizeof(hint));
 	hint.timeout = pol && pol->timeout_ms ? pol->timeout_ms : REV_DEFAULT_TIMEOUT_MS;
-	hint.log_level = ac ? ac->log_level : 0;
+	if (ac)
+		carg_set_log_level(&hint, ac->log_level);
 	if (pol && pol->ocsp_proxy && pol->ocsp_proxy[0]) {
 		hint.proxy = proxy_parse_url(pol->ocsp_proxy);
 		if (!hint.proxy) {
-			glog(L_ERROR, "revocation: cannot parse ocsp proxy '%s'\n", pol->ocsp_proxy);
+			{
+				char *safe = mask_password(pol->ocsp_proxy);
+				glog(L_ERROR, "revocation: cannot parse ocsp proxy url=%s\n",
+					safe ? safe : "?");
+				free(safe);
+			}
 			free(query);
 			OPENSSL_free(der);
 			env_free(env);

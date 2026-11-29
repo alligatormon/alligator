@@ -75,9 +75,15 @@ static avrl_log_level parse_log_levels(json_t *cfg)
 	uint8_t *dsts[] = {&ll.lexer, &ll.parser, &ll.compiler, &ll.vm, &ll.stdlib, &ll.pcre};
 	for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
 		json_t *j = json_object_get(cfg, keys[i]);
-		if (json_is_string(j))
-			*dsts[i] = (uint8_t)get_log_level_by_name(
-			    json_string_value(j), json_string_length(j));
+		int parsed;
+		if (!json_is_string(j))
+			continue;
+		if (!log_level_parse(json_string_value(j), json_string_length(j), &parsed)) {
+			glog(L_ERROR, "vrl: invalid %s value=%.*s\n",
+				keys[i], (int)json_string_length(j), json_string_value(j));
+			continue;
+		}
+		*dsts[i] = (uint8_t)parsed;
 	}
 	return ll;
 }

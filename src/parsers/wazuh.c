@@ -157,7 +157,7 @@ void wazuh_stats_parser(char *metrics, size_t size, void *data, char *filename)
 
 	while(i < size)
 	{
-		if ((carg->log_level ? carg->log_level : ac->log_level) >= L_TRACE)
+		if (carg_effective_log_level(carg) >= L_TRACE)
 		{
 			char str[255];
 			size_t n = strcspn(metrics+i, "\n");

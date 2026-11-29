@@ -107,7 +107,8 @@ int jks_push(char *name, char *path, string_tokens *tokens_match, string_tokens 
 	lo->carg = calloc(1, sizeof(context_arg));
 	lo->carg_allocated = 1;
 	x509_carg_inherit_ttl(lo->carg);
-	lo->carg->log_level = ac->system_carg->log_level;
+	if (ac->system_carg->log_level_defined)
+		carg_set_log_level(lo->carg, ac->system_carg->log_level);
 	lo->carg->no_metric = 1;
 	parse_add_label(lo->carg, x509);
 	parse_metricstransform(lo->carg, x509);

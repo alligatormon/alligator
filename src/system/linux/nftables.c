@@ -197,17 +197,16 @@ char *get_limit_units(uint64_t units_id) {
 	}
 }
 
-// debug function to dump the nft packet, must be called with L_OFF level
+/* Packet dump for nftables debugging; call sites are normally commented out. */
 void dump_pkt(char *fbuf, int status) {
 	struct nlmsghdr *h = (struct nlmsghdr*)fbuf;
-	carglog(ac->system_carg, L_OFF, "DEBUG first len %u, status %d\n", h->nlmsg_len, status);
-	for (uint64_t i = 0; i < status; ++i) {
-		carglog(ac->system_carg, L_OFF, "DEBUG [%ld]: [%hhu]", i, fbuf[i]);
-		if (isprint(fbuf[i]))
-			carglog(ac->system_carg, L_OFF, "\t'%c'\n", fbuf[i]);
-		else
-			carglog(ac->system_carg, L_OFF, "\n");
-	}
+	char preview[160];
+
+	if (!fbuf || status <= 0)
+		return;
+	carglog(ac->system_carg, L_TRACE, "nftables: dump_pkt nlmsg_len=%u status=%d preview=%s\n",
+		h->nlmsg_len, status,
+		log_printable_preview(preview, sizeof(preview), fbuf, (size_t)status));
 }
 
 typedef struct nft_str_expression {
@@ -876,7 +875,7 @@ nft_str_expression* parse_expressions(int fd, char *table, char *chain, char *da
 	int8_t reject_icmp_code = -1;
 	*verdict = -127;
 	nft_str_expression *expression = calloc(1, sizeof(*expression));
-	expression->debug = ac->system_carg->log_level >= L_INFO;
+	expression->debug = carg_effective_log_level(ac->system_carg) >= L_INFO;
 	expression->tokens = string_tokens_new();
 	expression->label_expression = label_expression;
 	int8_t payload_base = -1; //NFT_PAYLOAD_LL_HEADER, NFT_PAYLOAD_NETWORK_HEADER, NFT_PAYLOAD_TRANSPORT_HEADER, NFT_PAYLOAD_INNER_HEADER

@@ -246,8 +246,8 @@ static void vrl_dns_getaddrinfo_cb(uv_getaddrinfo_t *req, int status, struct add
 	} else {
 		vrl_dns_metric(type, "failure", r->start_ms, now);
 		vrl_dns_neg_on_fail(r->store_name, r->rrtype, now, r->neg_ttl_ms, r->neg_cap);
-		glog(L_INFO, "vrl: dns_lookup getaddrinfo '%s' failed: %s\n",
-		     r->store_name ? r->store_name : "(null)", uv_strerror(status));
+		glog(L_WARN, "vrl: dns_lookup getaddrinfo name=%s error=%s\n",
+		     r->store_name ? r->store_name : "-", uv_strerror(status));
 	}
 
 	if (res)
@@ -270,8 +270,8 @@ static void vrl_dns_getnameinfo_cb(uv_getnameinfo_t *req, int status,
 	} else {
 		vrl_dns_metric("PTR", "failure", r->start_ms, now);
 		vrl_dns_neg_on_fail(r->store_name, DNS_TYPE_PTR, now, r->neg_ttl_ms, r->neg_cap);
-		glog(L_INFO, "vrl: reverse_dns getnameinfo '%s' failed: %s\n",
-		     r->store_name ? r->store_name : "(null)",
+		glog(L_WARN, "vrl: reverse_dns getnameinfo name=%s error=%s\n",
+		     r->store_name ? r->store_name : "-",
 		     status < 0 ? uv_strerror(status) : "(empty)");
 	}
 

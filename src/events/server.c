@@ -435,7 +435,7 @@ int do_tls_handshake_server(context_arg *carg) {
 				flush_tls_write(carg, (uv_stream_t *)&carg->client);
 			} else {
 				char *err = openssl_get_error_string();
-				carglog(carg, L_WARN, "tcp server: TLS handshake failed key=%s host=%s port=%s error=%s\n", carg->key, carg->host, carg->port, err);
+				carglog(carg, L_ERROR, "tcp server: TLS handshake failed key=%s host=%s port=%s error=%s\n", carg->key, carg->host, carg->port, err);
 				free(err);
 
 				return -1;
@@ -710,20 +710,23 @@ static int tcp_server_setup(context_arg *srv_carg, uv_loop_t *loop)
 		setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &on, sizeof(on));
 	}
 
-	if (uv_tcp_bind(&srv_carg->server, (const struct sockaddr *)&addr, 0)) {
-		carglog(srv_carg, L_FATAL, "tcp server: bind '%s:%d' failed\n", srv_carg->host, srv_carg->numport);
+	if ((rc = uv_tcp_bind(&srv_carg->server, (const struct sockaddr *)&addr, 0))) {
+		carglog(srv_carg, L_FATAL, "tcp server: bind '%s:%d' failed: %s\n",
+			srv_carg->host, srv_carg->numport, uv_strerror(rc));
 		tcp_server_setup_abort(srv_carg);
 		return 0;
 	}
 
-	if (uv_tcp_nodelay(&srv_carg->server, 1)) {
-		carglog(srv_carg, L_FATAL, "tcp server: nodelay '%s:%d' failed\n", srv_carg->host, srv_carg->numport);
+	if ((rc = uv_tcp_nodelay(&srv_carg->server, 1))) {
+		carglog(srv_carg, L_FATAL, "tcp server: nodelay '%s:%d' failed: %s\n",
+			srv_carg->host, srv_carg->numport, uv_strerror(rc));
 		tcp_server_setup_abort(srv_carg);
 		return 0;
 	}
 
-	if (uv_listen((uv_stream_t *)&srv_carg->server, 1024, tcp_server_connected)) {
-		carglog(srv_carg, L_FATAL, "Listen '%s:%d' error\n", srv_carg->host, srv_carg->numport);
+	if ((rc = uv_listen((uv_stream_t *)&srv_carg->server, 1024, tcp_server_connected))) {
+		carglog(srv_carg, L_FATAL, "tcp server: listen '%s:%d' failed: %s\n",
+			srv_carg->host, srv_carg->numport, uv_strerror(rc));
 		tcp_server_setup_abort(srv_carg);
 		return 0;
 	}

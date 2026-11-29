@@ -214,7 +214,7 @@ int tls_context_init(context_arg *carg, enum ssl_mode mode, int verify, const ch
     }
 
 
-	if (carg->log_level >= L_TRACE) {
+	if (carg_effective_log_level(carg) >= L_TRACE) {
 		SSL_CTX_set_info_callback(carg->ssl_ctx, ssl_info_callback);
 	}
 
@@ -239,7 +239,7 @@ void tls_client_cleanup(context_arg *carg, uint8_t clean_context)
 }
 
 int do_tls_shutdown(context_arg *carg, SSL *ssl) {
-	carglog(carg, L_DEBUG, "%"u64": [%"PRIu64"/%lf] tls call shutdown %p(%p:%p) with key %s, hostname %s, port: %s, tls: %d\n", carg->count++, carglog_elapsed_ms(carg, carg->tls_read_time_finish), carglog_elapsed_sec(carg, carg->tls_read_time_finish), carg, &carg->connect, &carg->client, carg->key, carg->host, carg->port, carg->tls);
+	carglog(carg, L_DEBUG, "tls: shutdown key=%s host=%s port=%s\n", carg->key, carg->host, carg->port);
 	int ret = SSL_shutdown(ssl);
 	if (ret == 1) {
 		return 1;
@@ -294,13 +294,16 @@ void flush_tls_write(context_arg *carg, uv_stream_t *stream)
 int tls_io_check_shutdown_need(context_arg *carg, int err, int read_size) {
 	switch (err) {
 		case SSL_ERROR_WANT_READ:
-			carglog(carg, L_DEBUG, "%"u64": [%"PRIu64"/%lf] tls client wait for async read %p(%p:%p) with key %s, hostname %s, port: %s and tls: %d, nread size: %zd\n", carg->count++, carglog_elapsed_ms(carg, carg->tls_read_time_finish), carglog_elapsed_sec(carg, carg->tls_read_time_finish), carg, &carg->connect, &carg->client, carg->key, carg->host, carg->port, carg->tls, read_size);
+			carglog(carg, L_DEBUG, "tls: want_read key=%s host=%s nread=%zd\n",
+				carg->key, carg->host, read_size);
 			return 0;
 		case SSL_ERROR_WANT_WRITE:
-			carglog(carg, L_DEBUG, "%"u64": [%"PRIu64"/%lf] tls client wait for async write %p(%p:%p) with key %s, hostname %s, port: %s and tls: %d, nread size: %zd\n", carg->count++, carglog_elapsed_ms(carg, carg->tls_read_time_finish), carglog_elapsed_sec(carg, carg->tls_read_time_finish), carg, &carg->connect, &carg->client, carg->key, carg->host, carg->port, carg->tls, read_size);
+			carglog(carg, L_DEBUG, "tls: want_write key=%s host=%s nread=%zd\n",
+				carg->key, carg->host, read_size);
 			return 0;
 		case SSL_ERROR_ZERO_RETURN:
-			carglog(carg, L_DEBUG, "%"u64": [%"PRIu64"/%lf] tls client get tls shutdown notifier by peer %p(%p:%p) with key %s, hostname %s, port: %s and tls: %d, nread size: %zd\n", carg->count++, carglog_elapsed_ms(carg, carg->tls_read_time_finish), carglog_elapsed_sec(carg, carg->tls_read_time_finish), carg, &carg->connect, &carg->client, carg->key, carg->host, carg->port, carg->tls, read_size);
+			carglog(carg, L_DEBUG, "tls: peer_shutdown key=%s host=%s nread=%zd\n",
+				carg->key, carg->host, read_size);
 			return 1;
 		case SSL_ERROR_SYSCALL:
 			if (read_size == 0) {
@@ -315,7 +318,8 @@ int tls_io_check_shutdown_need(context_arg *carg, int err, int read_size) {
 		case SSL_ERROR_SSL: {
 			unsigned long e = ERR_peek_error();
 			if (!e) {
-				carglog(carg, L_DEBUG, "%"u64": [%"PRIu64"/%lf] tls client read state %p(%p:%p) with key %s, hostname %s, port: %s and tls: %d, nread size: %zd, error: %s\n", carg->count++, carglog_elapsed_ms(carg, carg->tls_read_time_finish), carglog_elapsed_sec(carg, carg->tls_read_time_finish), carg, &carg->connect, &carg->client, carg->key, carg->host, carg->port, carg->tls, read_size, "SSL_ERROR_SSL without OpenSSL queue entry, wait for more data");
+				carglog(carg, L_DEBUG, "tls: ssl_wait_data key=%s host=%s nread=%zd\n",
+					carg->key, carg->host, read_size);
 				return 0;
 			}
 
@@ -366,7 +370,8 @@ int tls_write(context_arg *carg, uv_stream_t *stream, char *message, uint64_t le
 	BIO_read_ex(carg->wbio, carg->write_buffer.base, pending, &tls_bytes);
 	carg->write_buffer.len = tls_bytes;
 
-	carglog(carg, L_TRACE, "tls write key %s plain %"PRIu64" tls %zu preview %.*s\n", carg->key, len, carg->write_buffer.len, (int)(len > 80 ? 80 : (int)len), message ? message : "");
+	carglog(carg, L_TRACE, "tls: write key=%s plain_len=%"PRIu64" tls_len=%zu\n",
+		carg->key, len, carg->write_buffer.len);
 	int ret = uv_write(&carg->write_tls, stream, &carg->write_buffer, 1, callback);
 	if (ret < 0) {
 		free(carg->write_buffer.base);
@@ -374,7 +379,7 @@ int tls_write(context_arg *carg, uv_stream_t *stream, char *message, uint64_t le
 		carg->write_buffer.len = 0;
 		return -1;
 	}
-	r_time tls_write_now = setrtime();
-	carglog(carg, L_DEBUG, "%"u64": [%"PRIu64"/%lf] client bytes written %p(%p:%p) with key %s, parser name %s, hostname %s, port: %s tls: %d, status: %d, size: %"PRIu64"\n", carg->count++, carglog_elapsed_ms(carg, tls_write_now), carglog_elapsed_sec(carg, tls_write_now), carg, &carg->connect, &carg->client, carg->key, carg->parser_name, carg->host, carg->port, carg->tls, ret > -1, carg->write_buffer.len);
+	carglog(carg, L_DEBUG, "tls: write_done key=%s host=%s port=%s tls_len=%"PRIu64" ok=%d\n",
+		carg->key, carg->host, carg->port, (uint64_t)carg->write_buffer.len, ret > -1);
 	return 0;
 }

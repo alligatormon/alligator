@@ -598,7 +598,7 @@ void amtail_handler(char *metrics, size_t size, context_arg *carg)
 
 	alligator_linebuf_feed(&carg->ml_lb, metrics, size, amtail_record_cb, &ud);
 
-	if (carg->log_level >= L_DEBUG)
+	if (carg_effective_log_level(carg) >= L_DEBUG)
 		amtail_variables_dump(carg->amtail_variables);
 
 	{

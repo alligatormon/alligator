@@ -62,14 +62,23 @@ int lang_push(json_t *lang)
 	}
 
 	uint64_t slang_log_level = 0;
+	uint8_t slang_log_level_defined = 0;
 	json_t *lang_log_level = json_object_get(lang, "log_level");
 	if (lang_log_level)
 	{
 		int type = json_typeof(lang_log_level);
-		if (type == JSON_INTEGER)
+		if (type == JSON_INTEGER) {
 			slang_log_level = json_integer_value(lang_log_level);
-		else if (type == JSON_STRING)
-			slang_log_level = get_log_level_by_name(json_string_value(lang_log_level), json_string_length(lang_log_level));
+			slang_log_level_defined = 1;
+		} else if (type == JSON_STRING) {
+			int parsed;
+			if (log_level_parse(json_string_value(lang_log_level), json_string_length(lang_log_level), &parsed)) {
+				slang_log_level = (uint64_t)parsed;
+				slang_log_level_defined = 1;
+			} else
+				glog(L_ERROR, "lang: unknown log_level '%s', inheriting process level\n",
+					json_string_value(lang_log_level));
+		}
 	}
 
 	lo = calloc(1, sizeof(*lo));
@@ -119,16 +128,21 @@ int lang_push(json_t *lang)
 	if (slang_query)
 		lo->query = strdup(slang_query);
 
-	if (slang_log_level)
+	if (slang_log_level_defined) {
 		lo->log_level = slang_log_level;
-	else
-		lo->log_level = ac->log_level;
+		lo->log_level_defined = 1;
+	} else {
+		/* Keep 0 + undefined so config export does not freeze process level. */
+		lo->log_level = 0;
+		lo->log_level_defined = 0;
+	}
 
 	if (json_object_get(lang, "add_label") || json_object_get(lang, "metricstransform"))
 	{
 		lo->carg = calloc(1, sizeof(context_arg));
 		lo->carg_allocated = 1;
-		lo->carg->log_level = lo->log_level;
+		if (lo->log_level_defined)
+			carg_set_log_level(lo->carg, (int)lo->log_level);
 		parse_add_label(lo->carg, lang);
 		parse_metricstransform(lo->carg, lang);
 	}

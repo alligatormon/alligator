@@ -467,6 +467,8 @@ struct context_arg
 	int fd;
 
 	int log_level;
+	/* 1 when log_level was set for this context (including L_OFF). 0 = inherit ac->log_level. */
+	uint8_t log_level_defined;
 	struct log_channel *log_ch;
 	/* Raw stream sinks (file/kmsg/socket passthrough).
 	 * log_ch_raw / log_ch_out: owned pointer arrays (free with free()); channel

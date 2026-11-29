@@ -366,7 +366,7 @@ void aggregator_generate_conf(void *funcarg, void* arg)
 		json_array_object_insert(ctx, "threaded_loop_name", threaded_loop_name);
 	}
 
-	if (carg->log_level)
+	if (carg->log_level_defined)
 	{
 		char *log = get_log_level_by_id(carg->log_level);
 		json_t *log_level;
@@ -670,7 +670,7 @@ void lang_generate_conf(void *funcarg, void* arg)
 		json_array_object_insert(ctx, "query", query);
 	}
 
-	if (lo->log_level)
+	if (lo->log_level_defined)
 	{
 		char *log = get_log_level_by_id(lo->log_level);
 		json_t *log_level;
@@ -1400,12 +1400,12 @@ static void chromecdp_module_opts(json_t *chromecdp)
 		json_array_object_insert(chromecdp, "executable", executable);
 	}
 
-	{
+	if (chromecdp_config_log_level_defined()) {
 		int log_level = chromecdp_config_log_level();
 		char *ll_name = get_log_level_by_id((uint64_t)log_level);
-		if (ll_name && log_level != L_OFF)
+		if (ll_name)
 			json_array_object_insert(chromecdp, "log_level", json_string(ll_name));
-		else if (log_level > L_OFF)
+		else
 			json_array_object_insert(chromecdp, "log_level",
 			    json_integer((json_int_t)log_level));
 	}

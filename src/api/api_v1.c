@@ -84,7 +84,7 @@ void http_api_v1(string *response, http_reply_data* http_data, const char *confi
 		code = 400;
 		snprintf(status, 100, "Bad Request");
 		snprintf(respbody, 1000, "json error on line %d: %s\n", error.line, error.text);
-		glog(L_DEBUG, "api_v1: %s", respbody);
+		glog(L_DEBUG, "api_v1: %s\n", respbody);
 	}
 
 	if (root)
@@ -117,14 +117,18 @@ void http_api_v1(string *response, http_reply_data* http_data, const char *confi
 		{
 			if (!strcmp(key, "log_level"))
 			{
+				int parsed = -1;
 				if (json_typeof(value) == JSON_STRING) {
-					ac->log_level = get_log_level_by_name(json_string_value(value), json_string_length(value));
-					if (!ac->system_carg->log_level)
-						ac->system_carg->log_level = ac->log_level;
-				}
-				else {
-					ac->log_level = json_integer_value(value);
-					if (!ac->system_carg->log_level)
+					if (!log_level_parse(json_string_value(value), json_string_length(value), &parsed)) {
+						glog(L_ERROR, "api: unknown log_level '%s', keeping %s\n",
+							json_string_value(value),
+							get_log_level_by_id(ac->log_level) ? get_log_level_by_id(ac->log_level) : "?");
+					}
+				} else
+					parsed = (int)json_integer_value(value);
+				if (parsed >= L_OFF && parsed <= L_TRACE) {
+					ac->log_level = parsed;
+					if (!ac->system_carg->log_level_defined)
 						ac->system_carg->log_level = ac->log_level;
 				}
 			}
@@ -781,12 +785,17 @@ void http_api_v1(string *response, http_reply_data* http_data, const char *confi
 					json_t *carg_log_level = json_object_get(entrypoint, "log_level");
 					if (carg_log_level) {
 						int carg_log_level_type = json_typeof(carg_log_level);
-						if (carg_log_level_type == JSON_STRING)
-							carg->log_level = get_log_level_by_name(json_string_value(carg_log_level), json_string_length(carg_log_level));
-						else if (carg_log_level_type == JSON_REAL)
-							carg->log_level = json_real_value(carg_log_level);
+						if (carg_log_level_type == JSON_STRING) {
+							int parsed;
+							if (log_level_parse(json_string_value(carg_log_level), json_string_length(carg_log_level), &parsed))
+								carg_set_log_level(carg, parsed);
+							else
+								glog(L_ERROR, "entrypoint: unknown log_level '%s', keeping inherit\n",
+									json_string_value(carg_log_level));
+						} else if (carg_log_level_type == JSON_REAL)
+							carg_set_log_level(carg, (int)json_real_value(carg_log_level));
 						else if (carg_log_level_type == JSON_INTEGER)
-							carg->log_level = json_real_value(carg_log_level);
+							carg_set_log_level(carg, (int)json_integer_value(carg_log_level));
 					}
 
 					json_t *carg_log_channel = json_object_get(entrypoint, "log_channel");
@@ -1335,7 +1344,7 @@ void http_api_v1(string *response, http_reply_data* http_data, const char *confi
 					code = 400;
 					snprintf(status, 100, "Bad Request");
 					snprintf(respbody, 1000, "{\"error\": \"tag system is not an object\"}\n");
-					glog(L_DEBUG, "api_v1: %s", respbody);
+					glog(L_DEBUG, "api_v1: %s\n", respbody);
 				}
 				else
 				{
@@ -1495,10 +1504,15 @@ void http_api_v1(string *response, http_reply_data* http_data, const char *confi
 
 							json_t *json_log_level = json_object_get(sys_value, "log_level");
 							if (json_log_level) {
-								if (json_typeof(json_log_level) == JSON_STRING)
-									ac->cadvisor_carg->log_level = get_log_level_by_name(json_string_value(json_log_level), json_string_length(json_log_level));
-								else
-									ac->cadvisor_carg->log_level = json_integer_value(json_log_level);
+								if (json_typeof(json_log_level) == JSON_STRING) {
+									int parsed;
+									if (log_level_parse(json_string_value(json_log_level), json_string_length(json_log_level), &parsed))
+										carg_set_log_level(ac->cadvisor_carg, parsed);
+									else
+										glog(L_ERROR, "cadvisor: unknown log_level '%s', keeping inherit\n",
+											json_string_value(json_log_level));
+								} else
+									carg_set_log_level(ac->cadvisor_carg, (int)json_integer_value(json_log_level));
 							}
 
 							host_aggregator_info *hi = parse_url(dockersock, strlen(dockersock));
@@ -1795,10 +1809,15 @@ void http_api_v1(string *response, http_reply_data* http_data, const char *confi
 						}
 						else if (!strcmp(system_key, "log_level"))
 						{
-							if (json_typeof(sys_value) == JSON_STRING)
-								ac->system_carg->log_level = get_log_level_by_name(json_string_value(sys_value), json_string_length(sys_value));
-							else
-								ac->system_carg->log_level = json_integer_value(sys_value);
+							if (json_typeof(sys_value) == JSON_STRING) {
+								int parsed;
+								if (log_level_parse(json_string_value(sys_value), json_string_length(sys_value), &parsed))
+									carg_set_log_level(ac->system_carg, parsed);
+								else
+									glog(L_ERROR, "system: unknown log_level '%s', keeping inherit\n",
+										json_string_value(sys_value));
+							} else
+								carg_set_log_level(ac->system_carg, (int)json_integer_value(sys_value));
 						}
 						else if (!strcmp(system_key, "log_channel"))
 						{
@@ -1809,7 +1828,7 @@ void http_api_v1(string *response, http_reply_data* http_data, const char *confi
 					code = 202;
 					snprintf(status, 100, "Accepted");
 					snprintf(respbody, 1000, "{\"success\": \"accepted\"}\n");
-					glog(L_DEBUG, "api_v1: %s", respbody);
+					glog(L_DEBUG, "api_v1: %s\n", respbody);
 				}
 			}
 			if (!strcmp(key, "aggregate"))

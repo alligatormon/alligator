@@ -166,7 +166,7 @@ aconf* configuration()
 	//tls_initialize();
 	tcp_server_initialize();
 
-	ac->log_level = 0;
+	ac->log_level = L_ERROR;
 	ac->log_time = 0;
 	ac->log_time_format = NULL;
 	log_channels_init();
@@ -224,13 +224,17 @@ int parse_args(int argc, char **argv)
 		{
 			++i;
 			if (i >= (uint64_t)argc || !argv[i]) {
-				glog(L_ERROR, "Option -l requires a value (numeric level or name)\n");
+				fprintf(stderr, "Option -l requires a value (off|fatal|error|warn|info|debug|trace or 0-6)\n");
 				break;
 			}
-			if (sisdigit(argv[i]))
-				ac->log_level = strtoll(argv[i], NULL, 10);
-			else
-				ac->log_level = get_log_level_by_name(argv[i], strlen(argv[i]));
+			{
+				int parsed;
+				if (!log_level_parse(argv[i], strlen(argv[i]), &parsed)) {
+					fprintf(stderr, "Option -l: unknown log level '%s' (off|fatal|error|warn|info|debug|trace or 0-6)\n", argv[i]);
+					break;
+				}
+				ac->log_level = parsed;
+			}
 		}
 		else if (!strncmp(argv[i], "--help", 6))
 		{
@@ -283,7 +287,38 @@ int main(int argc, char **argv, char **envp)
 	revocation_init();
 
 	log_init();
-	glog(L_INFO, "alligator: logger initialized\n");
+	{
+		char *lvl = get_log_level_by_id(ac->log_level);
+		char *safe_dest = NULL;
+		const char *dest = "stdout";
+
+		if (ac->log_dest && ac->log_dest[0]) {
+			char *mask_password(const char *url);
+			char *masked = mask_password(ac->log_dest);
+			const char *src = masked ? masked : ac->log_dest;
+			const char *q = strchr(src, '?');
+			/* Drop query string (may hold SASL/API secrets) after userinfo redact. */
+			if (q) {
+				size_t n = (size_t)(q - src);
+				safe_dest = malloc(n + 1);
+				if (safe_dest) {
+					memcpy(safe_dest, src, n);
+					safe_dest[n] = '\0';
+				}
+				free(masked);
+			} else {
+				safe_dest = masked;
+			}
+			dest = safe_dest ? safe_dest : src;
+		}
+		/* Always emit so operators see effective settings even at default L_ERROR. */
+		glog_force(L_INFO, "alligator: logger initialized level=%s dest=%s format=%s channels=%"PRIu64"\n",
+			lvl ? lvl : "?",
+			dest,
+			ac->log_form == FORM_SYSLOG ? "syslog" : "plain",
+			ac->log_channels ? (uint64_t)alligator_ht_count(ac->log_channels) : 0);
+		free(safe_dest);
+	}
 
 	signal_listen();
 

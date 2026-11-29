@@ -103,11 +103,44 @@ void test_logs_helpers()
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, L_FATAL, get_log_level_by_name("fatal", 5));
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, L_ERROR, get_log_level_by_name("error", 5));
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, L_WARN, get_log_level_by_name("warn", 4));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, L_WARN, get_log_level_by_name("warning", 7));
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, L_INFO, get_log_level_by_name("info", 4));
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, L_DEBUG, get_log_level_by_name("debug", 5));
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, L_TRACE, get_log_level_by_name("trace", 5));
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 4, get_log_level_by_name("4", 1));
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, L_OFF, get_log_level_by_name("unknown", 7));
+    /* Prefix matches must not succeed (exact name only). */
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, L_OFF, get_log_level_by_name("information", 11));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, L_OFF, get_log_level_by_name("debugging", 9));
+    {
+        int parsed = -1;
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, log_level_parse("info", 4, &parsed));
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, L_INFO, parsed);
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, log_level_parse("information", 11, &parsed));
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, log_level_parse("99", 2, &parsed));
+    }
+    {
+        context_arg carg = {0};
+        int saved = ac->log_level;
+        ac->log_level = L_INFO;
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, L_INFO, carg_effective_log_level(&carg));
+        carg_set_log_level(&carg, L_OFF);
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, carg.log_level_defined);
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, L_OFF, carg_effective_log_level(&carg));
+        /* Explicit OFF stays OFF even if process level rises. */
+        ac->log_level = L_TRACE;
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, L_OFF, carg_effective_log_level(&carg));
+        ac->log_level = saved;
+    }
+    {
+        int parsed = -1;
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, log_level_parse("off", 3, &parsed));
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, L_OFF, parsed);
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, log_level_parse("0", 1, &parsed));
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, L_OFF, parsed);
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, log_level_parse("tracee", 6, &parsed));
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, log_level_parse("-1", 2, &parsed));
+    }
 
     assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "off", get_log_level_by_id(L_OFF));
     assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "fatal", get_log_level_by_id(L_FATAL));
@@ -134,6 +167,68 @@ void test_logs_helpers()
             assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "[binary HTTP/2 9 bytes]",
                 log_printable_preview(preview, sizeof(preview), (char *)h2_settings, sizeof(h2_settings)));
         }
+        /* CR/LF in previews must not split a physical log line. */
+        assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "a b c",
+            log_printable_preview(preview, sizeof(preview), "a\nb\rc", 5));
+    }
+
+    /* Plain format embeds level=; severity gate suppresses DEBUG at ERROR. */
+    {
+        const char *path = "/tmp/alligator-ut2-level-prefix.log";
+        log_channel *ch;
+        int saved_level = ac->log_level;
+        int saved_form = ac->log_form;
+        int saved_time = ac->log_time;
+        FILE *lf;
+        char line[512];
+        size_t n;
+        int saw_level = 0;
+        int saw_debug = 0;
+
+        unlink(path);
+        ac->log_level = L_ERROR;
+        ac->log_form = FORM_SIMPLE;
+        ac->log_time = 0;
+        ch = log_channel_upsert("ut-level-prefix", "file:///tmp/alligator-ut2-level-prefix.log",
+            FORM_SIMPLE, 0, NULL, LOG_FORMAT_PLAIN, NULL);
+        assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, ch);
+        {
+            context_arg carg = {0};
+            carg.log_ch = ch;
+            carg_set_log_level(&carg, L_ERROR);
+            carglog(&carg, L_ERROR, "ut: level_prefix check=1\n");
+            carglog(&carg, L_DEBUG, "ut: should_not_appear\n");
+        }
+        log_channel_account_flush();
+        lf = fopen(path, "r");
+        assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, lf);
+        while (fgets(line, sizeof(line), lf)) {
+            if (strstr(line, "level=error") && strstr(line, "ut: level_prefix"))
+                saw_level = 1;
+            if (strstr(line, "should_not_appear"))
+                saw_debug = 1;
+            /* Dynamic newlines must not create a second physical line for one event. */
+            n = strlen(line);
+            assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, n > 0 && line[n - 1] == '\n');
+        }
+        fclose(lf);
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, saw_level);
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, saw_debug);
+        ac->log_level = saved_level;
+        ac->log_form = saved_form;
+        ac->log_time = saved_time;
+    }
+
+    /* File sink open failure is accounted as error (not sent). */
+    {
+        log_channel *ch;
+        assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, ac->system_carg);
+        ch = log_channel_upsert("ut-file-fail", "file:///tmp/alligator-ut2-no-such-dir/denied.log",
+            -1, 0, NULL, LOG_FORMAT_PLAIN, NULL);
+        assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, ch);
+        metric_test_run(CMP_GREATER,
+            "alligator_log_channel_errors_total{channel=\"ut-file-fail\",kind=\"diag\",reason=\"open\"}",
+            "alligator_log_channel_errors_total", 0);
     }
 
     ac->log_dest = NULL;
@@ -2721,6 +2816,7 @@ void test_hash_and_rtime_helpers()
 
 void test_config_serializer_edge_paths()
 {
+    int saved_log_level = ac->log_level;
     ac->log_level = 9999;
     ac->metrictree_hashfunc = alligator_ht_strhash;
     unsetenv("UV_THREADPOOL_SIZE");
@@ -2789,6 +2885,7 @@ void test_config_serializer_edge_paths()
     json_decref(root);
 
     ac->system_pidfile = old_plist;
+    ac->log_level = saved_log_level;
 }
 
 void test_config_generators_batch()
@@ -3467,6 +3564,7 @@ void test_config_aggregator_and_lang_extra_paths()
     carg.key = "agg-key";
     carg.threaded_loop_name = "loop-a";
     carg.log_level = 9999;
+    carg.log_level_defined = 1;
     aggregator_generate_conf(dst, &carg);
 
     json_t *aggregate = json_object_get(dst, "aggregate");
@@ -3487,6 +3585,7 @@ void test_config_aggregator_and_lang_extra_paths()
     lang_options lo = {0};
     lo.key = "lang-log-level-int";
     lo.log_level = 9999;
+    lo.log_level_defined = 1;
     lo.serializer = METRIC_SERIALIZER_JSON;
     lang_generate_conf(dst, &lo);
     json_t *lang = json_object_get(dst, "lang");

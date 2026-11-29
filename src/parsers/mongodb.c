@@ -34,7 +34,7 @@ static int mongodb_emit_query_doc(json_t *doc, void *arg)
 {
 	mongodb_query_ctx_t *ctx = arg;
 	char *trace_doc = NULL;
-	if (ctx->carg->log_level >= L_TRACE) {
+	if (carg_effective_log_level(ctx->carg) >= L_TRACE) {
 		trace_doc = json_dumps(doc, JSON_COMPACT);
 		if (trace_doc)
 			carglog(ctx->carg, L_TRACE, "mongodb query result doc: db='%s' coll='%s' doc=%s\n", ctx->dbname, ctx->collname, trace_doc);

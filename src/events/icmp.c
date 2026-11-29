@@ -148,19 +148,19 @@ static void
 dump_packet (context_arg *carg, icmp_packet_t *icmp) {
 	uint8_t *raw = (uint8_t *) icmp;
 	uint32_t te = get_monotonic_time();
+	char hex[3 * sizeof(*icmp) + 1];
+	size_t off = 0;
+	unsigned int i;
 
-	carglog(carg, L_DEBUG, "type: %d code: %d checksum: %d/%d id: %d seq: %d time diff: %d ms\n",
+	carglog(carg, L_TRACE, "icmp: packet type=%d code=%d checksum=%d/%d id=%d seq=%d rtt_ms=%d\n",
 			icmp->hdr.type, icmp->hdr.code,
 			icmp->hdr.checksum, checksum(icmp, sizeof(*icmp)),
 			icmp->hdr.un.echo.id, icmp->hdr.un.echo.sequence,
 			get_monotonic_time_diff(icmp->ts, te)
 			);
-	unsigned int i;
-	for (i = 0; i < sizeof(*icmp); i++) {
-		if (i % 16 == 0) carglog(carg, L_DEBUG, "\n");
-		carglog(carg, L_DEBUG, "%02X ", raw[i]);
-	}
-	carglog(carg, L_DEBUG,"\n------------------------------------\n");
+	for (i = 0; i < sizeof(*icmp) && off + 3 < sizeof(hex); i++)
+		off += (size_t)snprintf(hex + off, sizeof(hex) - off, "%02X ", raw[i]);
+	carglog(carg, L_TRACE, "icmp: packet hex=%s\n", hex);
 }
 
 static void icmp_after_uv_closed(context_arg *carg);
@@ -629,7 +629,7 @@ void icmp_start(void *arg)
 		sd = socket(PF_INET, SOCK_RAW, IPPROTO_ICMP);
 	if ( sd < 0 )
 	{
-		carglog(carg, L_ERROR, "open raw socket error\n");
+		carglog(carg, L_ERROR, "icmp: open raw socket failed error=%s\n", strerror(errno));
 		carg->lock = 0;
 		icmp_oneshot_fail_early(carg);
 		return;
@@ -720,7 +720,7 @@ void icmp_start(void *arg)
 		carglog(carg, L_INFO, "icmp: bound source_ip_address %s\n", carg->bind_address);
 	}
 	if ( fcntl(sd, F_SETFL, O_NONBLOCK) != 0 ) {
-		carglog(carg, L_ERROR, "sequest nonblocking I/O error\n");
+		carglog(carg, L_ERROR, "icmp: set nonblocking I/O failed error=%s\n", strerror(errno));
 		close(sd);
 		carg->lock = 0;
 		icmp_oneshot_fail_early(carg);

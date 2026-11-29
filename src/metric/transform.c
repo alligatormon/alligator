@@ -16,9 +16,11 @@ static void metric_transform_vlog(context_arg *carg, action_node *an,
 	int level;
 
 	if (carg)
-		level = carg->log_level;
-	else if (an)
+		level = carg_effective_log_level(carg);
+	else if (an && an->log_level_defined)
 		level = an->log_level;
+	else if (an)
+		level = ac ? ac->log_level : L_OFF;
 	else
 		return;
 
@@ -52,7 +54,9 @@ static void metric_transform_trace_regex_step(context_arg *carg, action_node *an
                                               const char *regex, const char *replacement,
                                               const char *before, const char *after)
 {
-	int level = carg ? carg->log_level : (an ? an->log_level : ac->log_level);
+	int level = carg ? carg_effective_log_level(carg)
+		: (an && an->log_level_defined) ? an->log_level
+		: (ac ? ac->log_level : L_OFF);
 	if (level < L_TRACE)
 		return;
 
@@ -248,6 +252,7 @@ void action_node_bind_carg_transforms(action_node *an, context_arg *carg)
     an->metric_name_transform_replacement = carg->metric_name_transform_replacement;
     an->metric_name_transform_compiled = carg->metric_name_transform_compiled;
     an->log_level = carg->log_level;
+    an->log_level_defined = carg->log_level_defined;
 }
 
 char *metric_transform_alt_for_include(const char *export_name, const char *tree_metric_key)

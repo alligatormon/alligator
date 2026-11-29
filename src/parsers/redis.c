@@ -141,6 +141,7 @@ void redis_keysdump(char *metrics, size_t size, context_arg *carg)
 		memset(&hint, 0, sizeof(hint));
 		hint.timeout = carg->timeout;
 		hint.log_level = carg->log_level;
+		hint.log_level_defined = carg->log_level_defined;
 		hint.log_ch = carg->log_ch;
 		hint.log_ch_raw = carg->log_ch_raw;
 		hint.log_ch_raw_n = carg->log_ch_raw_n;

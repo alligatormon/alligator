@@ -292,11 +292,7 @@ void tcp_client_read_data(uv_stream_t* stream, ssize_t nread, char *base)
 		int64_t chunk_ret = -2;
 		if (base)
 			base[nread] = 0;
-		{
-			char preview[96];
-			carglog(carg, L_TRACE, "read chunk key %s nread %zd preview=%s\n", carg->key, nread,
-				log_printable_preview(preview, sizeof(preview), base, (size_t)(nread > 0 ? nread : 0)));
-		}
+		carglog(carg, L_TRACE, "tcp client: read_chunk key=%s nread=%zd\n", carg->key, nread);
 		carg->read_bytes_counter += nread;
 		if (base)
 		{
@@ -503,7 +499,7 @@ int do_client_tls_handshake(context_arg *carg) {
 			} else if (err == SSL_ERROR_WANT_WRITE) {
 			} else {
 				char *err = openssl_get_error_string();
-				carglog(carg, L_WARN, "tcp client: TLS handshake failed key=%s host=%s port=%s error=%s\n", carg->key, carg->host, carg->port, err);
+				carglog(carg, L_ERROR, "tcp client: TLS handshake failed key=%s host=%s port=%s error=%s\n", carg->key, carg->host, carg->port, err);
 				free(err);
 				if (probe_emit_tcp_success(carg))
 					probe_metric_success(carg, 0);
@@ -628,7 +624,8 @@ void tcp_client_start_app(context_arg *carg)
 		probe_qr_maybe_done(carg);
 		return;
 	}
-	carglog(carg, L_TRACE, "write request key %s plain bytes %"PRIu64" preview %.*s\n", carg->key, carg->request_buffer.len, (int)(carg->request_buffer.len > 80 ? 80 : (int)carg->request_buffer.len), carg->request_buffer.base ? carg->request_buffer.base : "");
+	carglog(carg, L_TRACE, "tcp client: write request key=%s bytes=%"PRIu64"\n",
+		carg->key ? carg->key : "?", carg->request_buffer.len);
 	carg->write_time = setrtime();
 	(void)uv_write(&carg->write_req, (uv_stream_t *)&carg->client, &carg->request_buffer, 1, tcp_client_written);
 	carglog(carg, L_DEBUG, "tcp client: wrote key=%s parser=%s host=%s port=%s tls=%d bytes=%"PRIu64"\n", carg->key, carg->parser_name, carg->host, carg->port, carg->tls, carg->request_buffer.len);
@@ -645,7 +642,7 @@ void tls_connected(uv_connect_t* req, int status)
 	if (status < 0) {
 		ok = 0;
 		alligator_session_connect_ok_set(carg, ok);
-		carglog(carg, L_ERROR, "tls client connect failed key %s host %s: %s\n",
+		carglog(carg, L_ERROR, "tcp client: TLS connect failed key=%s host=%s error=%s\n",
 			carg->key ? carg->key : "?", carg->host, uv_strerror(status));
 		if (probe_emit_tcp_success(carg))
 			probe_metric_success(carg, 0);
@@ -675,7 +672,7 @@ void tcp_connected(uv_connect_t* req, int status)
 	{
 		ok = 0;
 		alligator_session_connect_ok_set(carg, ok);
-		carglog(carg, L_ERROR, "tcp client connect failed key %s host %s port %s: %s\n",
+		carglog(carg, L_ERROR, "tcp client: connect failed key=%s host=%s port=%s error=%s\n",
 			carg->key ? carg->key : "?", carg->host, carg->port, uv_strerror(status));
 		if (probe_emit_tcp_success(carg))
 			probe_metric_success(carg, 0);

@@ -51,6 +51,8 @@ void cslog(int priority, const char *format, ...);
 
 /* Current module log_level (for config export via config_get). */
 int chromecdp_config_log_level(void);
+/* 1 when chromecdp log_level was set explicitly (including off). */
+int chromecdp_config_log_level_defined(void);
 
 /* Module-level crawl options (for config export via config_get). */
 int chromecdp_config_concurrency(void);

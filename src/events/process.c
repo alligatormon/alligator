@@ -231,7 +231,7 @@ static void process_spawn_failed(context_arg *carg, uv_pipe_t *stdin_pipe, uv_pi
 	if (!carg)
 		return;
 
-	carglog(carg, L_WARN, "process spawn failed key=%s parser=%s host=%s\n",
+	carglog(carg, L_ERROR, "process: spawn failed key=%s parser=%s host=%s\n",
 		carg->key ? carg->key : "-", process_parser_name(carg), carg->host[0] ? carg->host : "-");
 
 	carg->lock = 0;
@@ -537,11 +537,8 @@ char* process_client(context_arg *carg)
 		return NULL;
 	}
 
-	carglog(carg, L_DEBUG, "exec command via %s -s: '%s'\n", process_shell_path(), carg->host);
-	carglog(carg, L_DEBUG, "exec script %zu bytes\n'%.*s'\n",
-		carg->exec_script_len,
-		(int)(carg->exec_script_len > 4096 ? 4096 : carg->exec_script_len),
-		carg->exec_script);
+	carglog(carg, L_DEBUG, "process: exec key=%s shell=%s script_len=%zu\n",
+		carg->host[0] ? carg->host : "-", process_shell_path(), carg->exec_script_len);
 
 	char **args = calloc(3, sizeof(char*));
 	if (!args)

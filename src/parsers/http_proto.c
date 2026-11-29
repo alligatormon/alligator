@@ -604,7 +604,8 @@ json_t *http_follow_redirect_aggregate(context_arg *carg, http_reply_data *hrdat
 	json_array_object_insert(aggregate_obj, "url", json_string(location));
 	json_array_object_insert(aggregate_obj, "follow_redirects", json_integer(carg->follow_redirects-1));
 	json_array_object_insert(aggregate_obj, "timeout", json_integer(carg->timeout));
-	json_array_object_insert(aggregate_obj, "log_level", json_integer(carg->log_level));
+	if (carg->log_level_defined)
+		json_array_object_insert(aggregate_obj, "log_level", json_integer(carg->log_level));
 	json_array_object_insert(aggregate_obj, "add_label", labels_to_json(carg->labels));
 	if (carg->proxy && carg->proxy->url)
 		json_array_object_insert(aggregate_obj, "proxy", json_string(carg->proxy->url));

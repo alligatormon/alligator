@@ -92,7 +92,7 @@ int ipmi_cmd(struct ipmi_ctx *ctx, uint8_t netfn, uint8_t cmd, uint8_t *data, si
     for (;;) {
         uint64_t now = ipmi_mono_ms();
         if (now >= deadline) {
-            carglog(ac->system_carg, L_TRACE, "IPMI receive timeout\n");
+            carglog(ac->system_carg, L_WARN, "ipmi: recv timeout\n");
             return -1;
         }
         uint64_t remain = deadline - now;

@@ -113,7 +113,7 @@ int smart_aggregator(context_arg *carg)
 
 	strlcpy(key, carg->key, 512);
 
-	carglog(carg, L_INFO, "smart_aggregator key: '%s'/%d\n", key, carg->transport);
+	carglog(carg, L_DEBUG, "aggregator: register key=%s transport=%d\n", key, carg->transport);
 
 	if (aggregator_name_must_be_unique(carg)) {
 		duplicate_name_check_ctx nctx = { .name = carg->name, .found = 0 };
@@ -435,6 +435,7 @@ void try_again(context_arg *carg, char *mesg, size_t mesg_len, void *handler, ch
 	r_time time = setrtime();
 	new->context_ttl = time.sec;
 	new->log_level = carg->log_level;
+	new->log_level_defined = carg->log_level_defined;
 	new->log_ch = carg->log_ch;
 	free(new->log_ch_raw);
 	new->log_ch_raw = log_channel_list_dup(carg->log_ch_raw, carg->log_ch_raw_n);
@@ -547,7 +548,14 @@ context_arg *aggregator_oneshot(context_arg *carg, char *url, size_t url_len, ch
 	r_time time = setrtime();
 	new->context_ttl = time.sec;
 
-	new->log_level = carg? carg->log_level : ac->log_level;
+	if (carg && carg->log_level_defined) {
+		new->log_level = carg->log_level;
+		new->log_level_defined = 1;
+	} else {
+		/* Inherit process level (including when carg is NULL or undefined). */
+		new->log_level = 0;
+		new->log_level_defined = 0;
+	}
 	new->log_ch = carg ? carg->log_ch : NULL;
 	free(new->log_ch_raw);
 	new->log_ch_raw = carg ? log_channel_list_dup(carg->log_ch_raw, carg->log_ch_raw_n) : NULL;

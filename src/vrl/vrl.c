@@ -458,8 +458,8 @@ static void vrl_run_record(vrl_stream *st, const char *record, size_t len)
 {
 	context_arg *carg = st->carg;
 	vrl_node *vn = st->vn;
-	carglog(carg, L_INFO, "vrl: run record (%zu bytes) program='%s': '%.*s'\n",
-		len, vn->name ? vn->name : "?", (int)(len > 200 ? 200 : len), record);
+	carglog(carg, L_DEBUG, "vrl: run_record program=%s record_len=%zu\n",
+		vn->name ? vn->name : "?", len);
 	vrl_stream_clear_secrets(st);
 	vrl_ctx_reset(st->ctx);
 	vrl_ctx_set_event(st->ctx, vrl_event_from_message(record, len, vrl_source_hint(carg)));
@@ -490,7 +490,7 @@ static void vrl_run_record(vrl_stream *st, const char *record, size_t len)
 		st->ok = 0;
 		return;
 	}
-	if (carg->log_level >= L_DEBUG && st->ctx->event) {
+	if (carg_effective_log_level(carg) >= L_DEBUG && st->ctx->event) {
 		char *js = vrl_json_encode(st->ctx->event);
 		carglog(carg, L_DEBUG, "vrl: event after transform: %s\n", js ? js : "(null)");
 		free(js);

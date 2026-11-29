@@ -29,7 +29,7 @@ static const char *json_prefix_s(const string *prefix)
 #define json_carglog_if(carg_, pri_, ...)					\
 	do {									\
 		context_arg *_json_c = (carg_);					\
-		int _json_lv = _json_c ? _json_c->log_level : ac->log_level;	\
+		int _json_lv = carg_effective_log_level(_json_c);		\
 		if (_json_lv >= (pri_))						\
 			carglog(_json_c, (pri_), __VA_ARGS__);			\
 	} while (0)

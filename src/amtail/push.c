@@ -48,30 +48,30 @@ int amtail_push(json_t *amtail)
 		.vm = 0,
 		.pcre = 0,
 	};
-	json_t *jparser = json_object_get(amtail, "log_level_parser");
-	if (json_is_string(jparser))
-		amtail_ll.parser = (uint8_t)get_log_level_by_name(json_string_value(jparser), json_string_length(jparser));
-
-	json_t *jlexer = json_object_get(amtail, "log_level_lexer");
-	if (json_is_string(jlexer))
-		amtail_ll.lexer = (uint8_t)get_log_level_by_name(json_string_value(jlexer), json_string_length(jlexer));
-
-	json_t *jgenerator = json_object_get(amtail, "log_level_generator");
-	if (json_is_string(jgenerator))
-		amtail_ll.generator = (uint8_t)get_log_level_by_name(json_string_value(jgenerator), json_string_length(jgenerator));
-
-	json_t *jcompiler = json_object_get(amtail, "log_level_compiler");
-	if (json_is_string(jcompiler))
-		amtail_ll.compiler = (uint8_t)get_log_level_by_name(json_string_value(jcompiler), json_string_length(jcompiler));
-
-	json_t *jvm = json_object_get(amtail, "log_level_vm");
-	if (json_is_string(jvm))
-		amtail_ll.vm = (uint8_t)get_log_level_by_name(json_string_value(jvm), json_string_length(jvm));
-
-	json_t *jpcre = json_object_get(amtail, "log_level_pcre");
-	if (json_is_string(jpcre))
-		amtail_ll.pcre = (uint8_t)get_log_level_by_name(json_string_value(jpcre), json_string_length(jpcre));
-    glog(L_INFO, "amtail_push: compiling...\n");
+	{
+		const char *keys[] = {
+			"log_level_parser", "log_level_lexer", "log_level_generator",
+			"log_level_compiler", "log_level_vm", "log_level_pcre"
+		};
+		uint8_t *dsts[] = {
+			&amtail_ll.parser, &amtail_ll.lexer, &amtail_ll.generator,
+			&amtail_ll.compiler, &amtail_ll.vm, &amtail_ll.pcre
+		};
+		size_t i;
+		for (i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+			json_t *j = json_object_get(amtail, keys[i]);
+			int parsed;
+			if (!json_is_string(j))
+				continue;
+			if (!log_level_parse(json_string_value(j), json_string_length(j), &parsed)) {
+				glog(L_ERROR, "amtail: invalid %s value=%.*s name=%s\n",
+					keys[i], (int)json_string_length(j), json_string_value(j), name);
+				continue;
+			}
+			*dsts[i] = (uint8_t)parsed;
+		}
+	}
+    glog(L_INFO, "amtail: compile start name=%s\n", name);
 
     string *script = string_init_dup((char*)script_path);
     string_tokens *tokens = amtail_lex(script, (char*)script_path, amtail_ll);

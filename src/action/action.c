@@ -1,5 +1,6 @@
 #include "stdlib.h"
 #include "string.h"
+#include <stdarg.h>
 #include "query/type.h"
 #include "action/type.h"
 #include "metric/labels.h"
@@ -15,6 +16,23 @@
 #include "common/http.h"
 #include "common/http2_grpc.h"
 #include "lang/type.h"
+
+
+/* Dry-run: force a short INFO line (no command/SQL bodies). Normal: INFO via glog. */
+static void action_run_log(int dry, const char *fmt, ...)
+{
+	va_list args;
+	va_start(args, fmt);
+	if (dry)
+		wrlog(NULL, NULL, L_INFO, L_INFO, fmt, args);
+	else {
+		int level = ac ? ac->log_level : L_OFF;
+		if (level > L_TRACE)
+			level = L_TRACE;
+		wrlog(NULL, NULL, level, L_INFO, fmt, args);
+	}
+	va_end(args);
+}
 
 static void action_merge_action_env(alligator_ht *dst, action_node *an)
 {
@@ -140,9 +158,9 @@ void action_run_process(char *name, char *namespace, metric_query_context *mqc, 
 	    an->tls_cert_file || an->tls_key_file || an->tls_ca_file || an->tls_verify_defined ||
 	    an->serializer == METRIC_SERIALIZER_OTLP_GRPC)
 	{
-		/* log_level 0 is L_OFF. Leave it only when the action set it; otherwise
-		   carglog and direct readers inherit the process level. */
-		carg_hint.log_level = an->log_level_defined ? an->log_level : ac->log_level;
+		/* Explicit action log_level (including L_OFF) must stick on the oneshot carg. */
+		if (an->log_level_defined)
+			carg_set_log_level(&carg_hint, an->log_level);
 		carg_hint.log_ch = an->log_ch;
 		carg_hint.ttl = ac->ttl;
 		/* Borrow paths for the oneshot hint; aggregator_oneshot strdup's them. */
@@ -159,10 +177,8 @@ void action_run_process(char *name, char *namespace, metric_query_context *mqc, 
 		oneshot_carg = &carg_hint;
 	}
 
-	int log_level = L_INFO;
-	if (an->dry_run) {
-		log_level = L_OFF;
-	}
+	/* dry_run must remain visible even when process log_level is warn/error/off. */
+	int dry = an->dry_run ? 1 : 0;
 	if (!an->expr || !an->expr[0])
 	{
 		glog(L_FATAL, "action '%s' has no expr; add an expr directive (e.g. exec://..., http://..., udp://...)\n", name);
@@ -175,7 +191,12 @@ void action_run_process(char *name, char *namespace, metric_query_context *mqc, 
 	}
 	if (!strncmp(an->expr, "exec://", 7))
 	{
-		glog(log_level, "run action exec %s with cmd: '%s' from directory '%s'\n", name, an->expr, work_dir);
+		if (dry)
+			action_run_log(1, "run action exec %s (dry_run)\n", name);
+		else
+			action_run_log(0, "action: exec name=%s expr_len=%zu work_dir=%s\n",
+				name, an->expr_len,
+				work_dir && work_dir->s ? work_dir->s : "-");
 		action_run_oneshot(an, oneshot_carg, an->expr, an->expr_len, NULL, 0, NULL, "NULL", NULL, NULL, NULL, body->s, body->l, work_dir, an->env, scheduler_name);
 	}
 	else if (!strncmp(an->expr, "http", 4))
@@ -196,7 +217,7 @@ void action_run_process(char *name, char *namespace, metric_query_context *mqc, 
 				snprintf(key_base, 256, "%s:clickhouse_action_query:%zu", hi->host, ms->str[i]->l);
 
 			char *http_data = gen_http_query(HTTP_POST, hi->query, NULL, hi->host, "alligator", NULL, "1.0", env, NULL, ms->str[i]);
-			glog(log_level, "run action clickhouse %s\n", name);
+			action_run_log(dry, "run action clickhouse %s\n", name);
 			action_run_oneshot(an, oneshot_carg, an->expr, an->expr_len, http_data, strlen(http_data), clickhouse_response_catch, "clickhouse_response_catch", NULL, key_base, NULL, NULL, 0, NULL, env, scheduler_name);
 
 			alligator_ht_foreach_arg(env, env_struct_free, env);
@@ -219,10 +240,14 @@ void action_run_process(char *name, char *namespace, metric_query_context *mqc, 
 
 				char key_base[256];
 				snprintf(key_base, 256, "%s:postgresql_action_query:%zu", hi->host, ms->str[i]->l);
-				glog(log_level, "action postgresql query (%zu parts): %s\n", ms->l, ms->str[i]->s);
+				if (dry)
+					action_run_log(1, "action postgresql dry_run name=%s parts=%zu\n", name, ms->l);
+				else
+					glog(L_DEBUG, "action: postgresql_query name=%s parts=%zu len=%zu\n",
+						name, ms->l, ms->str[i]->l);
 
 			char *http_data = gen_http_query(HTTP_POST, hi->query, NULL, hi->host, "alligator", NULL, "1.0", env, NULL, ms->str[i]);
-			glog(log_level, "run action pg %s\n", name);
+			action_run_log(dry, "run action pg %s\n", name);
 			action_run_oneshot(an, oneshot_carg, an->expr, an->expr_len, http_data, strlen(http_data), clickhouse_response_catch, "clickhouse_response_catch", NULL, key_base, NULL, NULL, 0, NULL, env, scheduler_name);
 
 			alligator_ht_foreach_arg(env, env_struct_free, env);
@@ -288,10 +313,10 @@ void action_run_process(char *name, char *namespace, metric_query_context *mqc, 
 					else
 						free(pending);
 					if (pending_len)
-						glog(log_level, "run action otlp_grpc %s authority=%s path=%s wire=%zu pending_data=%zu (flow-control)\n",
+						action_run_log(dry, "run action otlp_grpc %s authority=%s path=%s wire=%zu pending_data=%zu (flow-control)\n",
 							name, authority, OTLP_GRPC_METRICS_PATH, http2_len, pending_len);
 					else
-						glog(log_level, "run action otlp_grpc %s authority=%s path=%s bytes=%zu\n",
+						action_run_log(dry, "run action otlp_grpc %s authority=%s path=%s bytes=%zu\n",
 							name, authority, OTLP_GRPC_METRICS_PATH, http2_len);
 					action_run_oneshot(an, oneshot_carg, an->expr, an->expr_len,
 						http2_req, http2_len,
@@ -330,7 +355,7 @@ void action_run_process(char *name, char *namespace, metric_query_context *mqc, 
 			size_t http_data_size = action_http_query_size_with_body(http_data, body->l);
 			free(body->s);
 			body->s = NULL;
-			glog(log_level, "run action http %s\n", name);
+			action_run_log(dry, "run action http %s\n", name);
 			action_run_oneshot(an, oneshot_carg, an->expr, an->expr_len, http_data, http_data_size, an->parser, an->parser_name, NULL, NULL, NULL, NULL, 0, NULL, env, scheduler_name);
 			alligator_ht_foreach_arg(env, env_struct_free, env);
 			alligator_ht_done(env);
@@ -345,7 +370,7 @@ void action_run_process(char *name, char *namespace, metric_query_context *mqc, 
 			char pdata[255];
 			snprintf(pdata, 254, "{\"type\": \"insert\", \"db\": \"%s\"}", an->ns);
 			string *parser_data = string_init_dup(pdata);
-			glog(log_level, "run action lang %s\n", name);
+			action_run_log(dry, "run action lang %s\n", name);
 			if (!an->dry_run)
 				lang_run(an->name, body, parser_data, NULL);
 			string_free(parser_data);
@@ -368,7 +393,7 @@ void action_run_process(char *name, char *namespace, metric_query_context *mqc, 
 			free(pdata);
 			json_decref(cassandra_json);
 
-			glog(log_level, "run action cassandra %s\n", name);
+			action_run_log(dry, "run action cassandra %s\n", name);
 			if (!an->dry_run)
 				lang_run(an->name, NULL, parser_data, NULL);
 			string_free(parser_data);
@@ -376,14 +401,20 @@ void action_run_process(char *name, char *namespace, metric_query_context *mqc, 
 	}
 	else if (!strncmp(an->expr, "udp", 3))
 	{
-		glog(log_level, "run action any %s with expr: '%s'\n", name, an->expr);
+		if (dry)
+			action_run_log(1, "run action any %s (dry_run)\n", name);
+		else
+			action_run_log(0, "action: run name=%s expr_len=%zu\n", name, an->expr_len);
 		context_arg *carg = action_run_oneshot(an, oneshot_carg, an->expr, an->expr_len, body->s, body->l, NULL, "NULL", NULL, NULL, NULL, NULL, 0, NULL, an->env, scheduler_name);
 		if (carg)
 			carg->timeout = 1000;
 	}
 	else
 	{
-		glog(log_level, "run action any %s with expr: '%s'\n", name, an->expr);
+		if (dry)
+			action_run_log(1, "run action any %s (dry_run)\n", name);
+		else
+			action_run_log(0, "action: run name=%s expr_len=%zu\n", name, an->expr_len);
 		action_run_oneshot(an, oneshot_carg, an->expr, an->expr_len, body->s, body->l, NULL, "NULL", NULL, NULL, NULL, NULL, 0, NULL, an->env, scheduler_name);
 	}
 

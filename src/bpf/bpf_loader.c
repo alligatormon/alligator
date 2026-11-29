@@ -214,9 +214,10 @@ static int bpf_libbpf_print(enum libbpf_print_level level, const char *fmt, va_l
 		return 0;
 	}
 	vsnprintf(buf, (size_t)n + 1, fmt, ap);
-	/* WARN so verifier/libbpf errors remain visible when log_level=warn. */
+	/* INFO/WARN/ERROR from libbpf: map INFO→warn (noise), rest→error. */
 	if (ac)
-		glog(L_WARN, "bpf: %s", buf);
+		glog(level == LIBBPF_INFO ? L_WARN : L_ERROR, "bpf: %s%s", buf,
+			(n > 0 && buf[n - 1] == '\n') ? "" : "\n");
 	else
 		fprintf(stderr, "bpf: %s", buf);
 	free(buf);

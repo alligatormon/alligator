@@ -102,7 +102,7 @@ void alligator_shutdown_after_loop(void)
 		return;
 
 	glog(L_INFO, "Stop signal received: %d: '%s'\n", g_stop_code, g_stop_sig[0] ? g_stop_sig : "?");
-	glog(L_OFF, "Don't forget to start me again, otherwise the alligator will bite you :)\n");
+	glog(L_INFO, "Don't forget to start me again, otherwise the alligator will bite you :)\n");
 	alligator_stop_periodic_timers();
 	ipmi_wait_idle();
 	nvml_wait_idle();

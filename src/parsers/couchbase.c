@@ -493,7 +493,7 @@ void couchbase_nodes_list(char *metrics, size_t size, context_arg *carg)
 		uint64_t hostname_length = json_string_length(hostname_json);
 		if (!hostname)
 		{
-			if ((carg->log_level ? carg->log_level : ac->log_level) >= L_ERROR)
+			if (carg_effective_log_level(carg) >= L_ERROR)
 			{
 				char *dvalue = json_dumps(node, JSON_INDENT(2));
 				carglog(carg, L_ERROR, "couchbase_nodes_list warning: no 'hostname' in:\n%s\n", dvalue);

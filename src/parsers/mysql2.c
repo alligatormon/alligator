@@ -145,7 +145,8 @@ static void mysql2_account_connect(mysql_conn_t *conn, uint64_t ok)
 void mysql2_on_connect_timeout(uv_timer_t *timer) {
 	mysql_conn_t *conn = (mysql_conn_t *)timer->data;
 	context_arg *carg = conn->carg;
-	carglog(carg, L_ERROR, "MySQL connection timeout\n");
+	carglog(carg, L_WARN, "mysql2: timeout host=%s timeout_ms=%"u64"\n",
+		carg && carg->host[0] ? carg->host : "-", carg ? carg->timeout : 0);
 	uv_timer_stop(timer);
 	conn->state = STATE_CONNECT_FAILED;
 	if (carg)
@@ -217,9 +218,11 @@ void mysql2_on_connect(uv_connect_t *req, int status) {
 	if (status < 0) {
 		conn->state = STATE_CONNECT_FAILED;
 		if (status == UV_ECANCELED)
-			carglog(conn->carg, L_ERROR, "mysql: '%s' Connection timeout\n", conn->carg->host);
+			carglog(conn->carg, L_WARN, "mysql2: timeout host=%s timeout_ms=%"u64"\n",
+				conn->carg->host, conn->carg->timeout);
 		else
-			carglog(conn->carg, L_ERROR, "mysql: '%s' Connect error: %s\n", conn->carg->host, uv_err_name(status));
+			carglog(conn->carg, L_ERROR, "mysql2: connect failed host=%s error=%s\n",
+				conn->carg->host, uv_err_name(status));
 		mysql2_account_connect(conn, 0);
 		uv_close((uv_handle_t *)&conn->connect_timer, NULL);
 		uv_close((uv_handle_t *)&conn->query_timer, NULL);
@@ -680,7 +683,8 @@ void mysql2_await_query_context(mysql_conn_t *conn, const char *sql, mysql_row_c
 
 	context_arg *carg = (context_arg *)conn->user_data;
 	if (ctx->timed_out)
-		carglog(carg, L_ERROR, "await_query: timeout for %s\n", sql);
+		carglog(carg, L_ERROR, "mysql2: await_query timeout host=%s\n",
+			carg->host[0] ? carg->host : "-");
 
 	uv_mutex_destroy(&ctx->mutex);
 	uv_cond_destroy(&ctx->cond);
@@ -1265,7 +1269,9 @@ void mysql2_on_read(uv_stream_t *stream, ssize_t nread, const uv_buf_t *buf) {
 
 		context_arg *carg = conn->carg;
 		if (conn->state == STATE_QUERY && !auth_just_finished) {
-			carglog(carg, L_DEBUG, "MySQL parsing result set for query: %s\n", conn->current_query ? conn->current_query : "unknown");
+			carglog(carg, L_DEBUG, "mysql2: parse_result host=%s query_len=%zu\n",
+				carg->host[0] ? carg->host : "-",
+				conn->current_query ? strlen(conn->current_query) : 0);
 			mysql2_parse_universal_result(conn, data, (size_t)nread, conn->on_row, conn->user_data);
 		}
 	}
