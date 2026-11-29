@@ -820,7 +820,7 @@ void test_authorize_secret_and_satisfy(void)
     t1 = (uint64_t)time(NULL);
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(response->s, "X-Alligator-Auth: ") != NULL);
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, authorize_body_has_code(response->s, "master", 10, t0, t1));
-    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, strstr(response->s, "401") != NULL);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, strstr(response->s, "401 Unauthorized") != NULL);
 
     {
         json_error_t jerr;

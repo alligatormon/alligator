@@ -1171,6 +1171,14 @@ void http_api_v1(string *response, http_reply_data* http_data, const char *confi
 						}
 					}
 
+					if (method != HTTP_METHOD_DELETE && carg->api_enable &&
+					    !carg->auth_basic && !carg->auth_bearer && !carg->auth_other &&
+					    !(carg->authorize_secret && carg->authorize_secret[0] && carg->authorize_period))
+					{
+						/* Always emit (even at log_level=off), same tone as alligator_stop. */
+						printf("entrypoint: api is enabled without authentication: it's dangerous because anyone with access to the port can change the configuration, and the alligator won't be able to bite them :(\n");
+					}
+
 					{
 						json_t *json_limit = json_object_get(entrypoint, "limit");
 						json_t *json_limit_error = json_object_get(entrypoint, "limit_error");
