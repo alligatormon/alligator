@@ -343,16 +343,19 @@ static __noinline int fill_sockaddr(char *dst, unsigned long ptr, __u8 field, __
 			*tlen = (__u8)j;
 			return 1;
 		}
-		{
-			static const char hex[] = "0123456789abcdef";
-			for (j = 0; j < 16 && k < 60; j++) {
-				if (j && (j % 2) == 0)
-					dst[k++] = ':';
-				dst[k++] = hex[(fb->raw[j] >> 4) & 0xf];
-				dst[k++] = hex[fb->raw[j] & 0xf];
-			}
-			dst[k] = 0;
+		for (j = 0; j < 16 && k < 60; j++) {
+			__u8 hi = (fb->raw[j] >> 4) & 0xf;
+			__u8 lo = fb->raw[j] & 0xf;
+
+			if (j && (j % 2) == 0)
+				dst[k++] = ':';
+			/* No static lookup table: clang emits it as a BTF VAR without
+			   an ELF symbol, and bpftool gen skeleton then fails with
+			   "Error finalizing .BTF: -2". */
+			dst[k++] = hi < 10 ? '0' + hi : 'a' + hi - 10;
+			dst[k++] = lo < 10 ? '0' + lo : 'a' + lo - 10;
 		}
+		dst[k] = 0;
 		*tlen = (__u8)k;
 		return 1;
 	}

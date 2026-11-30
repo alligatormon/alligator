@@ -378,8 +378,8 @@ deploy_ubuntu2204:
     TZ: Etc/UTC
   script:
   - apt-get update -qq
-  - apt-get -qq -y install git cmake make libtool rake python3-pip gcc g++ libsystemd-dev libudev-dev clang golang-go curl libvirt-dev smartmontools libbpf-dev linux-tools-generic
-  - ln -sfn "$(find /usr/lib -type f -path '*/linux-tools*/bpftool' -print -quit)" /usr/local/bin/bpftool
+  - apt-get -qq -y install git cmake make libtool rake python3-pip gcc g++ libsystemd-dev libudev-dev clang golang-go curl libvirt-dev smartmontools libbpf-dev zlib1g-dev pkg-config
+  - sh misc/install-bpftool.sh
   - update-smart-drivedb
   - git submodule sync --recursive
   - git submodule update --init --recursive
@@ -417,8 +417,8 @@ deploy_ubuntu2404:
     TZ: Etc/UTC
   script:
   - apt-get update -qq
-  - apt-get -qq -y install git cmake make libtool rake python3-pip gcc g++ libsystemd-dev libudev-dev clang golang-go curl libvirt-dev smartmontools libbpf-dev linux-tools-generic
-  - ln -sfn "$(find /usr/lib -type f -path '*/linux-tools*/bpftool' -print -quit)" /usr/local/bin/bpftool
+  - apt-get -qq -y install git cmake make libtool rake python3-pip gcc g++ libsystemd-dev libudev-dev clang golang-go curl libvirt-dev smartmontools libbpf-dev zlib1g-dev pkg-config
+  - sh misc/install-bpftool.sh
   - update-smart-drivedb
   - git submodule sync --recursive
   - git submodule update --init --recursive
@@ -456,7 +456,8 @@ deploy_ubuntu2604:
     TZ: Etc/UTC
   script:
   - apt-get update -qq
-  - apt-get -qq -y install git cmake make libtool rake python3-pip gcc g++ libsystemd-dev libudev-dev clang golang-go curl libvirt-dev smartmontools gnupg libbpf-dev bpftool
+  - apt-get -qq -y install git cmake make libtool rake python3-pip gcc g++ libsystemd-dev libudev-dev clang golang-go curl libvirt-dev smartmontools gnupg libbpf-dev zlib1g-dev pkg-config bpftool
+  - sh misc/install-bpftool.sh
   - update-smart-drivedb
   - git submodule sync --recursive
   - git submodule update --init --recursive
@@ -505,7 +506,8 @@ deploy_debian11:
     echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/99no-check-valid
     echo 'Acquire::Retries "3";' >> /etc/apt/apt.conf.d/99no-check-valid
   - apt-get update -qq
-  - apt-get -qq -y install git cmake make libtool rake python3-pip gcc g++ libsystemd-dev libudev-dev clang curl wget libyaml-0-2 pkg-config libvirt-dev smartmontools libbpf-dev bpftool
+  - apt-get -qq -y install git cmake make libtool rake python3-pip gcc g++ libsystemd-dev libudev-dev clang curl wget libyaml-0-2 pkg-config libvirt-dev smartmontools libbpf-dev zlib1g-dev bpftool
+  - sh misc/install-bpftool.sh
   - apt-get -qq -y install --only-upgrade m4
   - m4 --version
   - update-smart-drivedb
@@ -544,7 +546,8 @@ deploy_debian12:
     TZ: Etc/UTC
   script:
   - apt-get update -qq
-  - apt-get -qq -y install git cmake make libtool rake python3-pip gcc g++ libsystemd-dev libudev-dev clang golang-go curl libvirt-dev smartmontools libbpf-dev bpftool
+  - apt-get -qq -y install git cmake make libtool rake python3-pip gcc g++ libsystemd-dev libudev-dev clang golang-go curl libvirt-dev smartmontools libbpf-dev zlib1g-dev pkg-config bpftool
+  - sh misc/install-bpftool.sh
   - update-smart-drivedb
   - git submodule sync --recursive
   - git submodule update --init --recursive
