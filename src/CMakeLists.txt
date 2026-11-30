@@ -830,7 +830,7 @@ endif()
 		set(prog_skel ${BPF_GEN_DIR}/${prog}.skel.h)
 		add_custom_command(
 			OUTPUT ${prog_obj}
-			COMMAND ${BPF_CLANG} -g -O2 -target bpf -D${BPF_TARGET_DEFINE} -D__BPF_PROG__
+			COMMAND ${BPF_CLANG} -g -O2 -w -target bpf -D${BPF_TARGET_DEFINE} -D__BPF_PROG__
 				-I${BPF_GEN_DIR}
 				-I${CMAKE_CURRENT_SOURCE_DIR}/bpf
 				-I${CMAKE_CURRENT_SOURCE_DIR}/bpf/progs

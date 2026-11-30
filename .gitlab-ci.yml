@@ -4,6 +4,18 @@ stages:
 
 image: centos:7.9.2009
 
+# GitLab drops the trace after 4 MiB ("Job's log exceeded limit of 4194304
+# bytes") and the failure at the end of the job is the part that disappears.
+# -s hides recipe echoing for every make, including Conan dependency builds
+# (OpenSSL, librdkafka, elfutils). Compiler errors still go to stderr.
+variables:
+  MAKEFLAGS: "-s"
+
+default:
+  before_script:
+    - mkdir -p "${CONAN_HOME:-$HOME/.conan2}"
+    - printf '%s\n' 'tools.build:verbosity=quiet' > "${CONAN_HOME:-$HOME/.conan2}/global.conf"
+
 tests:
   stage: build
   image: quay.io/centos/centos:stream9
@@ -12,15 +24,15 @@ tests:
   except:
   - tags
   script:
-  - dnf install -y 'dnf-command(config-manager)'
+  - dnf -q install -y 'dnf-command(config-manager)'
   - dnf config-manager --set-enabled crb
-  - yum -y install git cmake make libtool rake python3-pip gcc gcc-c++ systemd-devel clang go rpm-build libvirt-devel smartmontools llvm perl-FindBin  perl-Digest-SHA perl-IPC-Cmd
+  - yum -q -y install git cmake make libtool rake python3-pip gcc gcc-c++ systemd-devel clang go rpm-build libvirt-devel smartmontools llvm perl-FindBin  perl-Digest-SHA perl-IPC-Cmd
   - update-smart-drivedb
   - git submodule sync --recursive
   - git submodule update --init --recursive
   - cd src
 
-  - pip3 install conan==2.26.1
+  - pip3 install -q conan==2.26.1
   - conan profile detect --force
   - conan install . --build=missing  -s build_type=Debug
   - conan build external/
@@ -46,22 +58,29 @@ static-analyzer:
   except:
   - tags
   script:
-  - apt update
-  - apt -y install git cmake make libtool rake python3-pip gcc g++ libsystemd-dev libudev-dev golang-go curl libvirt-dev smartmontools
+  - apt-get update -qq
+  - apt-get -qq -y install git cmake make libtool rake python3-pip gcc g++ libsystemd-dev libudev-dev golang-go curl libvirt-dev smartmontools
   - update-smart-drivedb
 
   - git submodule sync --recursive
   - git submodule update --init --recursive
   - cd src
 
-  - pip3 install --break-system-packages conan==2.26.1
+  - pip3 install -q --break-system-packages conan==2.26.1
   - mkdir -p ~/.conan/profiles/
   - conan profile detect --force
   - conan install . --build=missing  -s build_type=Debug
   - conan build external/
 
   - cmake -S . -B build   -DCMAKE_TOOLCHAIN_FILE=build/Debug/generators/conan_toolchain.cmake   -DCMAKE_BUILD_TYPE=Debug
-  - cmake --build build --target alligator_analyze  --parallel 3
+  - cmake --build build --target alligator_analyze --parallel 3 > clang-analyze.log 2>&1 || { grep -E 'error:|warning:' clang-analyze.log | head -n 80 || true; echo '--- tail ---'; tail -n 40 clang-analyze.log; exit 1; }
+  - grep -E 'error:|warning:' clang-analyze.log | head -n 80 || true
+  - echo "clang-analyze log lines: $(wc -l < clang-analyze.log)"
+  artifacts:
+    when: always
+    expire_in: 14 days
+    paths:
+      - src/clang-analyze.log
 
 static-lint:
   image: alligatormon/clang-tidy:4
@@ -73,22 +92,29 @@ static-lint:
     DEBIAN_FRONTEND: noninteractive
     TZ: Etc/UTC
   script:
-  - apt update
-  - apt -y install git cmake make libtool rake python3-pip gcc g++ libsystemd-dev libudev-dev golang-go curl libvirt-dev smartmontools
+  - apt-get update -qq
+  - apt-get -qq -y install git cmake make libtool rake python3-pip gcc g++ libsystemd-dev libudev-dev golang-go curl libvirt-dev smartmontools
   - update-smart-drivedb
 
   - git submodule sync --recursive
   - git submodule update --init --recursive
   - cd src
 
-  - pip3 install --break-system-packages conan==2.26.1
+  - pip3 install -q --break-system-packages conan==2.26.1
   - mkdir -p ~/.conan/profiles/
   - conan profile detect --force
   - conan install . --build=missing -s build_type=Debug
   - conan build external/
 
   - cmake -S . -B build   -DCMAKE_TOOLCHAIN_FILE=build/Debug/generators/conan_toolchain.cmake   -DCMAKE_BUILD_TYPE=Debug
-  - cmake --build build --target alligator_lint  --parallel 3
+  - cmake --build build --target alligator_lint --parallel 3 > clang-lint.log 2>&1 || { grep -E 'error:|warning:' clang-lint.log | head -n 80 || true; echo '--- tail ---'; tail -n 40 clang-lint.log; exit 1; }
+  - grep -E 'error:|warning:' clang-lint.log | head -n 80 || true
+  - echo "clang-lint log lines: $(wc -l < clang-lint.log)"
+  artifacts:
+    when: always
+    expire_in: 14 days
+    paths:
+      - src/clang-lint.log
 
 memcheck:
   image: ubuntu:22.04
@@ -99,15 +125,15 @@ memcheck:
     DEBIAN_FRONTEND: noninteractive
     TZ: Etc/UTC
   script:
-  - apt update
-  - apt -y install git cmake make libtool rake python3-pip gcc g++ libsystemd-dev libudev-dev clang golang-go curl valgrind libvirt-dev smartmontools
+  - apt-get update -qq
+  - apt-get -qq -y install git cmake make libtool rake python3-pip gcc g++ libsystemd-dev libudev-dev clang golang-go curl valgrind libvirt-dev smartmontools
   - update-smart-drivedb
 
   - git submodule sync --recursive
   - git submodule update --init --recursive
   - cd src
 
-  - pip3 install conan==2.26.1
+  - pip3 install -q conan==2.26.1
   - conan profile detect --force
   - conan install . --build=missing -s build_type=Debug
   - conan build external/
@@ -115,8 +141,10 @@ memcheck:
   - cmake -S . -B build   -DCMAKE_TOOLCHAIN_FILE=build/Debug/generators/conan_toolchain.cmake   -DCMAKE_BUILD_TYPE=Debug
   - cmake --build build  --parallel 3
 
-  - valgrind --leak-check=full -v --track-origins=yes ./build/alligator&
+  - valgrind --leak-check=full --track-origins=yes ./build/alligator > valgrind.log 2>&1 &
   - sleep 120 && kill -TERM %1
+  - wait || true
+  - tail -n 80 valgrind.log
 
 generate-linters:
   image: docker:24.0.5
@@ -141,7 +169,7 @@ list_all_distributions:
   except:
   - tags
   script:
-  - yum -y install jq
+  - yum -q -y install jq
   - curl https://$PKGCLOUD_TOKEN:@packagecloud.io/api/v1/distributions | jq
 
 
@@ -154,8 +182,8 @@ deploy_centos7:
   - sed -i s/^#.*baseurl=http/baseurl=http/g /etc/yum.repos.d/*.repo
   - sed -i s/^mirrorlist=http/#mirrorlist=http/g /etc/yum.repos.d/*.repo
 
-  - yum -y install epel-release https://acc.dl.osdn.jp/storage/g/c/cu/cutter/centos/cutter-release-1.3.0-1.noarch.rpm
-  - yum -y install git cmake3 make libtool rake python3-pip gcc gcc-c++ systemd-devel clang golang rpm-build perl-Digest-SHA perl-IPC-Cmd cutter libvirt-devel smartmontools
+  - yum -q -y install epel-release https://acc.dl.osdn.jp/storage/g/c/cu/cutter/centos/cutter-release-1.3.0-1.noarch.rpm
+  - yum -q -y install git cmake3 make libtool rake python3-pip gcc gcc-c++ systemd-devel clang golang rpm-build perl-Digest-SHA perl-IPC-Cmd cutter libvirt-devel smartmontools
   - cp misc/centos7/conanfile.py src/conanfile.py
   - update-smart-drivedb --no-verify
   - ln -s /usr/bin/cmake3 /usr/bin/cmake
@@ -168,7 +196,7 @@ deploy_centos7:
   - git checkout v0.7.12
   - cd -
 
-  - pip3 install conan==2.19.1
+  - pip3 install -q conan==2.19.1
   - conan profile detect --force
 
   - conan install . --build=missing || true
@@ -191,15 +219,15 @@ deploy_centos9:
   only:
   - tags
   script:
-  - dnf install -y 'dnf-command(config-manager)'
+  - dnf -q install -y 'dnf-command(config-manager)'
   - dnf config-manager --set-enabled crb
-  - yum -y install git cmake make libtool rake python3-pip gcc gcc-c++ systemd-devel clang go rpm-build libvirt-devel smartmontools perl-FindBin perl-Digest-SHA perl-IPC-Cmd
+  - yum -q -y install git cmake make libtool rake python3-pip gcc gcc-c++ systemd-devel clang go rpm-build libvirt-devel smartmontools perl-FindBin perl-Digest-SHA perl-IPC-Cmd
   - update-smart-drivedb
   - git submodule sync --recursive
   - git submodule update --init --recursive
   - cd src
 
-  - pip3 install conan==2.26.1
+  - pip3 install -q conan==2.26.1
   - conan profile detect --force
   - conan install . --build=missing
   - conan build external/
@@ -220,15 +248,15 @@ deploy_centos10:
   only:
   - tags
   script:
-  - dnf install -y 'dnf-command(config-manager)'
+  - dnf -q install -y 'dnf-command(config-manager)'
   - dnf config-manager --set-enabled crb
-  - yum -y install git cmake make libtool rake python3-pip gcc gcc-c++ systemd-devel clang go rpm-build libvirt-devel smartmontools perl-FindBin perl-Digest-SHA perl-IPC-Cmd gnupg2
+  - yum -q -y install git cmake make libtool rake python3-pip gcc gcc-c++ systemd-devel clang go rpm-build libvirt-devel smartmontools perl-FindBin perl-Digest-SHA perl-IPC-Cmd gnupg2
   - update-smart-drivedb
   - git submodule sync --recursive
   - git submodule update --init --recursive
   - cd src
 
-  - pip3 install conan==2.26.1
+  - pip3 install -q conan==2.26.1
   - conan profile detect --force
   - conan install . --build=missing
   - conan build external/
@@ -251,9 +279,9 @@ deploy_ubuntu1604:
     DEBIAN_FRONTEND: noninteractive
     TZ: Etc/UTC
   script:
-  - apt update
-  - apt -y install ca-certificates curl wget git make libtool autoconf automake rake gcc g++ libsystemd-dev libudev-dev clang pkg-config libvirt-dev smartmontools bzip2 m4
-  - apt -y install --only-upgrade m4
+  - apt-get update -qq
+  - apt-get -qq -y install ca-certificates curl wget git make libtool autoconf automake rake gcc g++ libsystemd-dev libudev-dev clang pkg-config libvirt-dev smartmontools bzip2 m4
+  - apt-get -qq -y install --only-upgrade m4
   - m4 --version
   - update-smart-drivedb --no-verify || true
   - curl -fsSL https://repo.anaconda.com/miniconda/Miniconda3-py38_23.11.0-2-Linux-x86_64.sh -o /tmp/miniconda.sh
@@ -269,7 +297,7 @@ deploy_ubuntu1604:
   - git checkout v0.7.12
   - cd -
 
-  - /opt/conda/bin/pip install conan==2.19.1
+  - /opt/conda/bin/pip install -q conan==2.19.1
   - /opt/conda/bin/conan profile detect --force
 
   - /opt/conda/bin/conan install . --build=missing || true
@@ -298,16 +326,16 @@ deploy_ubuntu2004:
     DEBIAN_FRONTEND: noninteractive
     TZ: Etc/UTC
   script:
-  - apt update
-  - apt -y install git cmake make libtool rake python3-pip gcc g++ libsystemd-dev libudev-dev clang curl wget libyaml-0-2 pkg-config libvirt-dev smartmontools
-  - apt -y install --only-upgrade m4
+  - apt-get update -qq
+  - apt-get -qq -y install git cmake make libtool rake python3-pip gcc g++ libsystemd-dev libudev-dev clang curl wget libyaml-0-2 pkg-config libvirt-dev smartmontools
+  - apt-get -qq -y install --only-upgrade m4
   - m4 --version
   - update-smart-drivedb --no-verify
   - git submodule sync --recursive
   - git submodule update --init --recursive
   - cd src
 
-  - pip3 install conan==2.26.1
+  - pip3 install -q conan==2.26.1
   - sed -i -e 's$libpq/17.7$libpq/15.5$g' conanfile.py
   - conan profile detect --force
 
@@ -337,14 +365,14 @@ deploy_ubuntu2204:
     DEBIAN_FRONTEND: noninteractive
     TZ: Etc/UTC
   script:
-  - apt update
-  - apt -y install git cmake make libtool rake python3-pip gcc g++ libsystemd-dev libudev-dev clang golang-go curl libvirt-dev smartmontools
+  - apt-get update -qq
+  - apt-get -qq -y install git cmake make libtool rake python3-pip gcc g++ libsystemd-dev libudev-dev clang golang-go curl libvirt-dev smartmontools
   - update-smart-drivedb
   - git submodule sync --recursive
   - git submodule update --init --recursive
   - cd src
 
-  - pip3 install conan==2.26.1
+  - pip3 install -q conan==2.26.1
   - conan profile detect --force
   - conan install . --build=missing
   - conan build external/
@@ -366,14 +394,14 @@ deploy_ubuntu2404:
     DEBIAN_FRONTEND: noninteractive
     TZ: Etc/UTC
   script:
-  - apt update
-  - apt -y install git cmake make libtool rake python3-pip gcc g++ libsystemd-dev libudev-dev clang golang-go curl libvirt-dev smartmontools
+  - apt-get update -qq
+  - apt-get -qq -y install git cmake make libtool rake python3-pip gcc g++ libsystemd-dev libudev-dev clang golang-go curl libvirt-dev smartmontools
   - update-smart-drivedb
   - git submodule sync --recursive
   - git submodule update --init --recursive
   - cd src
 
-  - pip3 install --break-system-packages conan==2.26.1
+  - pip3 install -q --break-system-packages conan==2.26.1
   - conan profile detect --force
   - conan install . --build=missing
   - conan build external/
@@ -395,14 +423,14 @@ deploy_ubuntu2604:
     DEBIAN_FRONTEND: noninteractive
     TZ: Etc/UTC
   script:
-  - apt update
-  - apt -y install git cmake make libtool rake python3-pip gcc g++ libsystemd-dev libudev-dev clang golang-go curl libvirt-dev smartmontools gnupg
+  - apt-get update -qq
+  - apt-get -qq -y install git cmake make libtool rake python3-pip gcc g++ libsystemd-dev libudev-dev clang golang-go curl libvirt-dev smartmontools gnupg
   - update-smart-drivedb
   - git submodule sync --recursive
   - git submodule update --init --recursive
   - cd src
 
-  - pip3 install --break-system-packages conan==2.26.1
+  - pip3 install -q --break-system-packages conan==2.26.1
   - conan profile detect --force
   - conan install . --build=missing -pr:a=conan/profile.cmake4
   - conan build external/
@@ -435,16 +463,16 @@ deploy_debian11:
     EOF
     echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/99no-check-valid
     echo 'Acquire::Retries "3";' >> /etc/apt/apt.conf.d/99no-check-valid
-  - apt-get update
-  - apt-get -y install git cmake make libtool rake python3-pip gcc g++ libsystemd-dev libudev-dev clang curl wget libyaml-0-2 pkg-config libvirt-dev smartmontools
-  - apt-get -y install --only-upgrade m4
+  - apt-get update -qq
+  - apt-get -qq -y install git cmake make libtool rake python3-pip gcc g++ libsystemd-dev libudev-dev clang curl wget libyaml-0-2 pkg-config libvirt-dev smartmontools
+  - apt-get -qq -y install --only-upgrade m4
   - m4 --version
   - update-smart-drivedb
   - git submodule sync --recursive
   - git submodule update --init --recursive
   - cd src
 
-  - pip3 install conan==2.26.1
+  - pip3 install -q conan==2.26.1
   - sed -i -e 's$libpq/17.7$libpq/15.5$g' conanfile.py
   - conan profile detect --force
 
@@ -474,14 +502,14 @@ deploy_debian12:
     DEBIAN_FRONTEND: noninteractive
     TZ: Etc/UTC
   script:
-  - apt update
-  - apt -y install git cmake make libtool rake python3-pip gcc g++ libsystemd-dev libudev-dev clang golang-go curl libvirt-dev smartmontools
+  - apt-get update -qq
+  - apt-get -qq -y install git cmake make libtool rake python3-pip gcc g++ libsystemd-dev libudev-dev clang golang-go curl libvirt-dev smartmontools
   - update-smart-drivedb
   - git submodule sync --recursive
   - git submodule update --init --recursive
   - cd src
 
-  - pip3 install --break-system-packages conan==2.26.1
+  - pip3 install -q --break-system-packages conan==2.26.1
   - conan profile detect --force
   - conan install . --build=missing
   - conan build external/
