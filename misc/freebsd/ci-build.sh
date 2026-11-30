@@ -57,4 +57,4 @@ cmake -S . -B build \
 cmake --build build -j"$(sysctl -n hw.ncpu)"
 ./build/alligator --version
 cd build && cpack -G FREEBSD
-ls -la alligator-*.pkg 2>/dev/null || ls -la *.pkg
+ls -la alligatormon-*.pkg 2>/dev/null || ls -la *.pkg

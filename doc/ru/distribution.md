@@ -7,6 +7,8 @@
 docker run -v /app/alligator.conf:/etc/alligator.conf alligatormon/alligator
 ```
 
+Пакеты публикуются как `alligatormon` (RPM, DEB, pkg FreeBSD, pkg macOS). Установленная программа по-прежнему `alligator`, на Linux юнит по-прежнему `alligator.service`.
+
 ## Centos 7, Centos 9
 ```
 [rpm_alligator]
@@ -62,11 +64,11 @@ echo 'deb [signed-by=/usr/share/keyrings/alligator-packagecloud.gpg] https://pac
 ```
 
 ## macOS
-CLI-пакет для Apple Silicon (arm64). Скачайте `alligator-<version>-macOS.pkg` с [GitHub Releases](https://github.com/alligatormon/alligator/releases). В Packagecloud не публикуется. `/usr/bin` закрыт SIP; установщик кладёт бинарник в `/usr/local/bin`.
+CLI-пакет для Apple Silicon (arm64). Скачайте `alligatormon-<version>-macOS.pkg` с [GitHub Releases](https://github.com/alligatormon/alligator/releases). В Packagecloud не публикуется. `/usr/bin` закрыт SIP; установщик кладёт бинарник в `/usr/local/bin`.
 
 ```
-xattr -cr alligator-*-macOS.pkg
-sudo installer -pkg alligator-*-macOS.pkg -target /
+xattr -cr alligatormon-*-macOS.pkg
+sudo installer -pkg alligatormon-*-macOS.pkg -target /
 alligator --version
 ```
 
@@ -82,10 +84,10 @@ xattr -cr /usr/local/bin/alligator
 CI: [`.github/workflows/macos.yml`](../../.github/workflows/macos.yml) на GitHub-hosted раннерах `macos-15`, по тегам версии (`*.*.*`). `.pkg` сохраняется как artifact workflow и прикрепляется к [GitHub Release](https://github.com/alligatormon/alligator/releases).
 
 ## FreeBSD
-Скачайте `alligator-<version>-FreeBSD.pkg` с [GitHub Releases](https://github.com/alligatormon/alligator/releases) и установите:
+Скачайте `alligatormon-<version>-FreeBSD.pkg` с [GitHub Releases](https://github.com/alligatormon/alligator/releases) и установите:
 
 ```
-pkg add alligator-<version>-FreeBSD.pkg
+pkg add alligatormon-<version>-FreeBSD.pkg
 ```
 
 Официальной записи в ports/pkg пока нет. Можно собрать из исходников (см. **Сборка** ниже).

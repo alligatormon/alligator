@@ -65,7 +65,7 @@ jobs:
           name: alligator-macos
           if-no-files-found: error
           path: |
-            src/build/alligator-*-macOS*.pkg
+            src/build/alligatormon-*-macOS*.pkg
             src/build/*.pkg
             src/build/alligator-macos-*
 
@@ -74,7 +74,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            src/build/alligator-*-macOS*.pkg
+            src/build/alligatormon-*-macOS*.pkg
             src/build/*.pkg
             src/build/alligator-macos-*
           fail_on_unmatched_files: false

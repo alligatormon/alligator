@@ -5,6 +5,8 @@
 docker run -v /app/alligator.conf:/etc/alligator.conf alligatormon/alligator
 ```
 
+Packages are published as `alligatormon` (RPM, DEB, FreeBSD pkg, macOS pkg). The installed program is still `alligator`, and on Linux the unit is still `alligator.service`.
+
 ## Centos 7, Centos 9
 ```
 [rpm_alligator]
@@ -60,11 +62,11 @@ echo 'deb [signed-by=/usr/share/keyrings/alligator-packagecloud.gpg] https://pac
 ```
 
 ## macOS
-Apple Silicon (arm64) CLI package. Download `alligator-<version>-macOS.pkg` from [GitHub Releases](https://github.com/alligatormon/alligator/releases). It is not published to Packagecloud. `/usr/bin` is SIP-protected; the installer puts the binary in `/usr/local/bin`.
+Apple Silicon (arm64) CLI package. Download `alligatormon-<version>-macOS.pkg` from [GitHub Releases](https://github.com/alligatormon/alligator/releases). It is not published to Packagecloud. `/usr/bin` is SIP-protected; the installer puts the binary in `/usr/local/bin`.
 
 ```
-xattr -cr alligator-*-macOS.pkg
-sudo installer -pkg alligator-*-macOS.pkg -target /
+xattr -cr alligatormon-*-macOS.pkg
+sudo installer -pkg alligatormon-*-macOS.pkg -target /
 alligator --version
 ```
 
@@ -80,10 +82,10 @@ The build is ad-hoc signed, not Apple-notarized. Finder “Open” on a `.app` (
 CI: [`.github/workflows/macos.yml`](../.github/workflows/macos.yml) on GitHub-hosted `macos-15` runners, on version tags (`*.*.*`). The `.pkg` is a workflow artifact and is attached to the [GitHub Release](https://github.com/alligatormon/alligator/releases).
 
 ## FreeBSD
-Download `alligator-<version>-FreeBSD.pkg` from [GitHub Releases](https://github.com/alligatormon/alligator/releases) and install:
+Download `alligatormon-<version>-FreeBSD.pkg` from [GitHub Releases](https://github.com/alligatormon/alligator/releases) and install:
 
 ```
-pkg add alligator-<version>-FreeBSD.pkg
+pkg add alligatormon-<version>-FreeBSD.pkg
 ```
 
 There is no official FreeBSD ports/pkg repository entry yet. You can also build from source (see **Build** below).

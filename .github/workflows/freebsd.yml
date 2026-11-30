@@ -55,12 +55,12 @@ jobs:
           name: alligator-freebsd
           if-no-files-found: error
           path: |
-            src/build/alligator-*-FreeBSD.pkg
+            src/build/alligatormon-*-FreeBSD.pkg
             src/build/*.pkg
 
       - name: Attach to GitHub Release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: src/build/alligator-*-FreeBSD.pkg
+          files: src/build/alligatormon-*-FreeBSD.pkg
           fail_on_unmatched_files: false
