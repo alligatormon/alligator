@@ -226,6 +226,22 @@ static __always_inline char *slot(struct bpf_event_key *ek, int i)
 }
 
 /*
+ * libbpf < 1.2 (Debian 12 is 1.1, Ubuntu 22.04 is 0.5) has no PT_REGS_PARM6.
+ * An undefined macro is compiled as an extern, and `bpftool gen skeleton`
+ * then fails with "failed to find BTF for extern 'PT_REGS_PARM6'".
+ * vmlinux.h pt_regs names the 6th argument r9 on x86 and regs[5] on arm64.
+ */
+#ifndef PT_REGS_PARM6
+#if defined(bpf_target_x86)
+#define PT_REGS_PARM6(x) ((x)->r9)
+#elif defined(bpf_target_arm64)
+#define PT_REGS_PARM6(x) ((x)->regs[5])
+#else
+#define PT_REGS_PARM6(x) ((unsigned long)0)
+#endif
+#endif
+
+/*
  * Direct PT_REGS_PARM*(ctx) after a map-derived branch becomes
  * "dereference of modified ctx ptr" on Linux 6.1+. Capture every argument
  * with constant-offset loads in the entry program, then pass a stack array.

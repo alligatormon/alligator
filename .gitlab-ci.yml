@@ -379,7 +379,7 @@ deploy_ubuntu2204:
   script:
   - apt-get update -qq
   - apt-get -qq -y install git cmake make libtool rake python3-pip gcc g++ libsystemd-dev libudev-dev clang golang-go curl libvirt-dev smartmontools libbpf-dev linux-tools-generic
-  - ln -sfn "$(find /usr/lib/linux-tools -type f -name bpftool -print -quit)" /usr/local/bin/bpftool
+  - ln -sfn "$(find /usr/lib -type f -path '*/linux-tools*/bpftool' -print -quit)" /usr/local/bin/bpftool
   - update-smart-drivedb
   - git submodule sync --recursive
   - git submodule update --init --recursive
@@ -418,7 +418,7 @@ deploy_ubuntu2404:
   script:
   - apt-get update -qq
   - apt-get -qq -y install git cmake make libtool rake python3-pip gcc g++ libsystemd-dev libudev-dev clang golang-go curl libvirt-dev smartmontools libbpf-dev linux-tools-generic
-  - ln -sfn "$(find /usr/lib/linux-tools -type f -name bpftool -print -quit)" /usr/local/bin/bpftool
+  - ln -sfn "$(find /usr/lib -type f -path '*/linux-tools*/bpftool' -print -quit)" /usr/local/bin/bpftool
   - update-smart-drivedb
   - git submodule sync --recursive
   - git submodule update --init --recursive
