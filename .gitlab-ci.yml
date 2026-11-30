@@ -73,9 +73,9 @@ static-analyzer:
   - conan build external/
 
   - cmake -S . -B build   -DCMAKE_TOOLCHAIN_FILE=build/Debug/generators/conan_toolchain.cmake   -DCMAKE_BUILD_TYPE=Debug
-  - cmake --build build --target alligator_analyze --parallel 3 > clang-analyze.log 2>&1 || { grep -E 'error:|warning:' clang-analyze.log | head -n 80 || true; echo '--- tail ---'; tail -n 40 clang-analyze.log; exit 1; }
-  - grep -E 'error:|warning:' clang-analyze.log | head -n 80 || true
-  - echo "clang-analyze log lines: $(wc -l < clang-analyze.log)"
+  - 'cmake --build build --target alligator_analyze --parallel 3 > clang-analyze.log 2>&1 || { grep -E "error:|warning:" clang-analyze.log | head -n 80 || true; echo "--- tail ---"; tail -n 40 clang-analyze.log; exit 1; }'
+  - 'grep -E "error:|warning:" clang-analyze.log | head -n 80 || true'
+  - 'echo "clang-analyze log lines $(wc -l < clang-analyze.log)"'
   artifacts:
     when: always
     expire_in: 14 days
@@ -107,9 +107,9 @@ static-lint:
   - conan build external/
 
   - cmake -S . -B build   -DCMAKE_TOOLCHAIN_FILE=build/Debug/generators/conan_toolchain.cmake   -DCMAKE_BUILD_TYPE=Debug
-  - cmake --build build --target alligator_lint --parallel 3 > clang-lint.log 2>&1 || { grep -E 'error:|warning:' clang-lint.log | head -n 80 || true; echo '--- tail ---'; tail -n 40 clang-lint.log; exit 1; }
-  - grep -E 'error:|warning:' clang-lint.log | head -n 80 || true
-  - echo "clang-lint log lines: $(wc -l < clang-lint.log)"
+  - 'cmake --build build --target alligator_lint --parallel 3 > clang-lint.log 2>&1 || { grep -E "error:|warning:" clang-lint.log | head -n 80 || true; echo "--- tail ---"; tail -n 40 clang-lint.log; exit 1; }'
+  - 'grep -E "error:|warning:" clang-lint.log | head -n 80 || true'
+  - 'echo "clang-lint log lines $(wc -l < clang-lint.log)"'
   artifacts:
     when: always
     expire_in: 14 days
