@@ -3716,14 +3716,14 @@ void api_test_openmetrics_help_type_ordering()
 void api_test_openmetrics_type_suffix_and_normalization()
 {
     char *msg =
-        "# HELP ut-hist histogram help\n"
-        "# TYPE ut-hist histogram\n"
-        "ut-hist_bucket{le=\"1\"} 1\n"
-        "ut-hist_sum 2\n"
-        "ut-hist_count 3\n"
-        "# TYPE ut-summary summary\n"
-        "ut-summary_sum 4\n"
-        "ut-summary_count 5\n";
+        "# HELP ut_hist histogram help\n"
+        "# TYPE ut_hist histogram\n"
+        "ut_hist_bucket{le=\"1\"} 1\n"
+        "ut_hist_sum 2\n"
+        "ut_hist_count 3\n"
+        "# TYPE ut_summary summary\n"
+        "ut_summary_sum 4\n"
+        "ut_summary_count 5\n";
 
     context_arg *carg = calloc(1, sizeof(*carg));
     multicollector(NULL, msg, strlen(msg), carg);
@@ -3734,7 +3734,7 @@ void api_test_openmetrics_type_suffix_and_normalization()
     metric_str_build(NULL, out, 1, NULL);
     assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, out);
 
-    /* Names are normalized from '-' to '_'; one TYPE line per histogram/summary family. */
+    /* One TYPE line per histogram/summary family. */
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(out->s, "# TYPE ut_hist histogram\n") != NULL);
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, strstr(out->s, "# TYPE ut_hist_bucket histogram\n") != NULL);
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, strstr(out->s, "# TYPE ut_hist_sum histogram\n") != NULL);
@@ -3744,6 +3744,33 @@ void api_test_openmetrics_type_suffix_and_normalization()
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(out->s, "# TYPE ut_summary summary\n") != NULL);
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, strstr(out->s, "# TYPE ut_summary_sum summary\n") != NULL);
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, strstr(out->s, "# TYPE ut_summary_count summary\n") != NULL);
+
+    string_free(out);
+}
+
+void api_test_prometheus_invalid_names_not_merged()
+{
+    /* Invalid Prometheus names must be rejected, not rewritten into another
+       series (a-b / a.b must never silently become a_b). */
+    char *msg =
+        "a-b 1\n"
+        "a.b 2\n"
+        "a_b 3\n"
+        "# TYPE a-b counter\n"
+        "# HELP a-b invalid help\n";
+
+    context_arg *carg = calloc(1, sizeof(*carg));
+    multicollector(NULL, msg, strlen(msg), carg);
+    free(carg);
+
+    string *out = string_init(4096);
+    metric_str_build(NULL, out, 1, NULL);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, out);
+
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(out->s, "a_b 3\n") != NULL);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, strstr(out->s, "a_b 1") != NULL);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, strstr(out->s, "a_b 2") != NULL);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, strstr(out->s, "# TYPE a_b counter") != NULL);
 
     string_free(out);
 }
@@ -4224,7 +4251,7 @@ void api_test_pushgateway_proto_histogram_implicit_inf()
 		size_t n = strcspn(ln, "\n");
 		char saved = ln[n];
 		ln[n] = 0;
-		if (strstr(ln, "le=\"+Inf\"") && strstr(ln, "} 7.0"))
+		if (strstr(ln, "le=\"+Inf\"") && strstr(ln, "} 7"))
 			inf_line = 1;
 		ln[n] = saved;
 	}
@@ -4274,7 +4301,7 @@ void api_test_pushgateway_proto_histogram_inf_without_count()
 		size_t n = strcspn(ln, "\n");
 		char saved = ln[n];
 		ln[n] = 0;
-		if (strstr(ln, "le=\"+Inf\"") && strstr(ln, "} 5.0"))
+		if (strstr(ln, "le=\"+Inf\"") && strstr(ln, "} 5"))
 			inf_line = 1;
 		ln[n] = saved;
 	}
@@ -4479,7 +4506,7 @@ void api_test_pushgateway_proto_label_escaping()
 
 	string *out = string_init(4096);
 	metric_str_build(NULL, out, 1, NULL);
-	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, strstr(out->s, "reason=\"a_b_c x\""));
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, strstr(out->s, "reason=\"a\\\"b\\\\c\\nx\""));
 	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, strstr(out->s, "# HELP ut_pgpb_escape h\\\"i\\\\j\\nk"));
 
 	string_free(out);

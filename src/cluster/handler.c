@@ -2,6 +2,7 @@
 #include <string.h>
 #include <inttypes.h>
 #include "common/selector.h"
+#include "common/numeric.h"
 #include "metric/namespace.h"
 #include "metric/labels.h"
 #include "events/context_arg.h"
@@ -49,7 +50,16 @@ void cluster_sync_handler(char *metrics, size_t size, context_arg *carg)
 		uint8_t next_is_value = 0;
 		uint8_t value_seen = 0;
 		uint8_t lbl_consumed = 0;
-		double value = 0;
+		char value_token[128];
+		*value_token = 0;
+		uint8_t have_dt = 0;
+		uint8_t dt_type = 0;
+		uint8_t ts_stage = 0;
+		uint8_t ts_ms_stage = 0;
+		uint8_t datatype_stage = 0;
+		uint8_t wire_datatype = 0;
+		uint8_t sample_ts_set = 0;
+		int64_t sample_ts_ms = 0;
 		alligator_ht *lbl;
 
 		/* Truncated copy cannot be parsed safely (type/value would be wrong). */
@@ -117,27 +127,99 @@ void cluster_sync_handler(char *metrics, size_t size, context_arg *carg)
 				}
 				else if (next_is_value) {
 					next_is_value = 0;
-					value = strtod(data, NULL);
+					strlcpy(value_token, data, sizeof(value_token));
 					value_seen = 1;
 				}
-				else {
-					uint8_t dt_type = atoi(data);
-					if (!value_seen || !*metric_name) {
-						carglog(carg, L_WARN,
-							"cluster_sync_handler: incomplete record for '%s', skip\n",
-							*metric_name ? metric_name : "-");
-						break;
-					}
-					if (dt_type == METRIC_TYPE_COUNTER || dt_type == METRIC_TYPE_HISTOGRAM)
-						metric_update(metric_name, lbl, &value, DATATYPE_DOUBLE, carg);
-					else
-						metric_add(metric_name, lbl, &value, DATATYPE_DOUBLE, carg);
-					lbl_consumed = 1;
-					++applied;
-
-					carglog(carg, L_DEBUG, "\t\t\treplication metric add/update(%u) %s:%lf to namespace '%s'\n", dt_type, metric_name, value, carg->namespace);
-					break; /* lbl ownership transferred; do not touch further fields */
+				else if (!have_dt) {
+					dt_type = (uint8_t)atoi(data);
+					have_dt = 1;
 				}
+				else if (!ts_stage) {
+					/* Optional trailing replicate fields: ts_set, ts_ms,
+					   datatype. Legacy producers stop after dt_type. */
+					sample_ts_set = atoi(data) ? 1 : 0;
+					ts_stage = 1;
+				}
+				else if (!ts_ms_stage) {
+					char *end = NULL;
+					long long v = strtoll(data, &end, 10);
+					if (end == data)
+						continue;
+					sample_ts_ms = (int64_t)v;
+					ts_ms_stage = 1;
+				}
+				else if (!datatype_stage) {
+					int dt = atoi(data);
+					if (dt == DATATYPE_INT || dt == DATATYPE_UINT || dt == DATATYPE_DOUBLE)
+					{
+						wire_datatype = (uint8_t)dt;
+						datatype_stage = 1;
+					}
+				}
+			}
+		}
+
+		/* Apply once the full record has been read (legacy rows without the
+		   trailing timestamp fields are applied here as well). */
+		if (!lbl_consumed && value_seen && have_dt && *metric_name)
+		{
+			metric_number mn;
+			if (!metric_number_parse(value_token, strlen(value_token), &mn))
+			{
+				carglog(carg, L_WARN,
+					"cluster_sync_handler: invalid value '%s' for '%s', skip\n",
+					value_token, metric_name);
+			}
+			else
+			{
+				int8_t datatype = metric_number_datatype(&mn);
+				int64_t iv = 0;
+				uint64_t uv = 0;
+				double dv = 0.0;
+				void *value_ptr = datatype == DATATYPE_INT ? (void *)&mn.i
+				                : datatype == DATATYPE_UINT ? (void *)&mn.u
+				                : (void *)&mn.d;
+				/* Prefer the producer's datatype: "2" may have been a
+				   DOUBLE 2.0 that formats without a fractional part. */
+				if (datatype_stage)
+				{
+					if (wire_datatype == DATATYPE_DOUBLE)
+					{
+						dv = metric_number_to_double(&mn);
+						datatype = DATATYPE_DOUBLE;
+						value_ptr = &dv;
+					}
+					else if (wire_datatype == DATATYPE_UINT)
+					{
+						int ok = 0;
+						uv = metric_number_to_uint64(&mn, &ok);
+						if (ok)
+						{
+							datatype = DATATYPE_UINT;
+							value_ptr = &uv;
+						}
+					}
+					else if (wire_datatype == DATATYPE_INT)
+					{
+						int ok = 0;
+						iv = metric_number_to_int64(&mn, &ok);
+						if (ok)
+						{
+							datatype = DATATYPE_INT;
+							value_ptr = &iv;
+						}
+					}
+				}
+				if (dt_type == METRIC_TYPE_COUNTER || dt_type == METRIC_TYPE_HISTOGRAM)
+					metric_update_ts(metric_name, lbl, value_ptr, datatype, carg, sample_ts_ms, sample_ts_set);
+				else
+					metric_add_ttl_ts(metric_name, lbl, value_ptr, datatype, carg, NULL, -1, sample_ts_ms, sample_ts_set);
+				lbl_consumed = 1;
+				++applied;
+
+				char vbuf[METRIC_NUMBER_MAX_TEXT];
+				metric_number_format(vbuf, sizeof(vbuf), &mn);
+				carglog(carg, L_DEBUG, "\t\t\treplication metric add/update(%u) %s:%s to namespace '%s'\n", dt_type, metric_name, vbuf, carg->namespace);
 			}
 		}
 		if (!lbl_consumed)

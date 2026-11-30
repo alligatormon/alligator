@@ -89,6 +89,8 @@ void string_copy(string *dst, char *src, uint64_t len);
 void string_uint(string *str, uint64_t u);
 void string_int(string *str, int64_t i);
 void string_double(string *str, double d);
+/* Append a Prometheus/OpenMetrics label value with \\, \" and newlines escaped. */
+void string_cat_label_value(string *str, const char *value, size_t len);
 void string_string_cat(string *str, string *src);
 void string_string_copy(string *dst, string *src);
 void string_merge(string *str, string *src);

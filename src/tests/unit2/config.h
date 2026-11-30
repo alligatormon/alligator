@@ -1435,7 +1435,7 @@ void test_selector_string_and_file_helpers()
     string_cat(n, ",", 1);
     double pi = 3.5;
     string_number(n, &pi, DATATYPE_DOUBLE);
-    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(n->s, "42,-9,3.500000") != NULL);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(n->s, "42,-9,3.5") != NULL);
 
     string_free(n);
     string_free(d);

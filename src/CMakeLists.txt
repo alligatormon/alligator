@@ -426,6 +426,7 @@ set(STATIC_FILES
 	scheduler/get.c
 	scheduler/del.c
 	common/selector.c
+	common/numeric.c
 	common/rtime.c
 	common/validator.c
 	common/base64.c

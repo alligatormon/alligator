@@ -6,6 +6,7 @@
 #include "metric/namespace.h"
 #include "query/promql.h"
 #include "common/logs.h"
+#include "common/numeric.h"
 #include <inttypes.h>
 #include <limits.h>
 #include <stdlib.h>
@@ -37,7 +38,7 @@ metric_node *metric_double ( metric_node *root, int dir )
 	return metric_single ( root, dir );
 }
 
-metric_node *make_node (metric_tree *tree, labels_t *labels, int8_t type, void *value, expire_tree *expiretree)
+metric_node *make_node (metric_tree *tree, labels_t *labels, int8_t type, void *value, expire_tree *expiretree, int64_t sample_ts_ms, uint8_t sample_ts_set)
 {
 	metric_node *rn = calloc(1, sizeof *rn);
 
@@ -47,18 +48,16 @@ metric_node *make_node (metric_tree *tree, labels_t *labels, int8_t type, void *
 		rn->labels = labels;
 		rn->color = RED;
 		rn->type = type;
+		rn->sample_ts_ms = sample_ts_ms;
+		rn->sample_ts_set = sample_ts_set;
 
 		if (type == DATATYPE_INT)
 			rn->i = *(int64_t*)value;
 		else if (type == DATATYPE_UINT)
 			rn->u = *(uint64_t*)value;
 		else if (type == DATATYPE_DOUBLE)
-		{
-			if (isnan(*(double*)value) || isinf(*(double*)value))
-				rn->d = 0;
-			else
-				rn->d = *(double*)value;
-		}
+			/* NaN and infinities are valid Prometheus values. */
+			rn->d = *(double*)value;
 	}
 	return rn;
 }
@@ -84,12 +83,12 @@ static metric_node *metric_find_locked(metric_tree *tree, labels_t *labels)
 }
 
 /* Caller holds tree->rwlock. */
-static metric_node *metric_insert_locked(metric_tree *tree, labels_t *labels, int8_t type, void *value, expire_tree *expiretree, int64_t ttl)
+static metric_node *metric_insert_locked(metric_tree *tree, labels_t *labels, int8_t type, void *value, expire_tree *expiretree, int64_t ttl, int64_t sample_ts_ms, uint8_t sample_ts_set)
 {
 	metric_node *ret = NULL;
 	if ( tree->root == NULL )
 	{
-		tree->root = ret = make_node(tree, labels, type, value, expiretree);
+		tree->root = ret = make_node(tree, labels, type, value, expiretree, sample_ts_ms, sample_ts_set);
 		tree->count++;
 		if (tree->root == NULL)
 			return NULL;
@@ -113,7 +112,7 @@ static metric_node *metric_insert_locked(metric_tree *tree, labels_t *labels, in
 		{
 			if ( q == NULL )
 			{
-				p->child[dir] = q = ret = make_node(tree, labels, type, value, expiretree);
+				p->child[dir] = q = ret = make_node(tree, labels, type, value, expiretree, sample_ts_ms, sample_ts_set);
 				tree->count++;
 				flag = 1;
 				if ( q == NULL ) {
@@ -164,12 +163,12 @@ static metric_node *metric_insert_locked(metric_tree *tree, labels_t *labels, in
 metric_node* metric_insert (metric_tree *tree, labels_t *labels, int8_t type, void* value, expire_tree *expiretree, int64_t ttl)
 {
 	pthread_rwlock_wrlock(tree->rwlock);
-	metric_node *ret = metric_insert_locked(tree, labels, type, value, expiretree, ttl);
+	metric_node *ret = metric_insert_locked(tree, labels, type, value, expiretree, ttl, 0, 0);
 	pthread_rwlock_unlock(tree->rwlock);
 	return ret;
 }
 
-metric_node *metric_upsert(metric_tree *tree, labels_t *labels, int8_t type, void *value, expire_tree *expiretree, int64_t ttl, int add, namespace_struct *ns, int bypass_max_series)
+metric_node *metric_upsert_ts(metric_tree *tree, labels_t *labels, int8_t type, void *value, expire_tree *expiretree, int64_t ttl, int add, namespace_struct *ns, int bypass_max_series, int64_t sample_ts_ms, uint8_t sample_ts_set)
 {
 	/* Hold the write lock from the lookup through the value/expire update.
 	   expire_purge frees the node; a find that drops the lock first leaves
@@ -178,13 +177,13 @@ metric_node *metric_upsert(metric_tree *tree, labels_t *labels, int8_t type, voi
 	metric_node *mnode = metric_find_locked(tree, labels);
 	if (mnode)
 	{
-		if (add)
-			metric_gset(mnode, type, value, expiretree, ttl);
-		else
-			metric_set(mnode, type, value, expiretree, ttl);
+		int applied = add
+			? metric_gset_ts(mnode, type, value, expiretree, ttl, sample_ts_ms, sample_ts_set)
+			: metric_set_ts(mnode, type, value, expiretree, ttl, sample_ts_ms, sample_ts_set);
 		pthread_rwlock_unlock(tree->rwlock);
 		labels_head_free(labels);
-		return mnode;
+		/* Out-of-order sample: value not applied, report rejection. */
+		return applied ? mnode : NULL;
 	}
 
 	if (!bypass_max_series && ns && ns->max_series > 0 && tree->count >= (int64_t)ns->max_series) {
@@ -194,9 +193,14 @@ metric_node *metric_upsert(metric_tree *tree, labels_t *labels, int8_t type, voi
 		return NULL;
 	}
 
-	mnode = metric_insert_locked(tree, labels, type, value, expiretree, ttl);
+	mnode = metric_insert_locked(tree, labels, type, value, expiretree, ttl, sample_ts_ms, sample_ts_set);
 	pthread_rwlock_unlock(tree->rwlock);
 	return mnode;
+}
+
+metric_node *metric_upsert(metric_tree *tree, labels_t *labels, int8_t type, void *value, expire_tree *expiretree, int64_t ttl, int add, namespace_struct *ns, int bypass_max_series)
+{
+	return metric_upsert_ts(tree, labels, type, value, expiretree, ttl, add, ns, bypass_max_series, 0, 0);
 }
 
 /* expire_locked: caller already holds expiretree->rwlock (the purge does). */
@@ -309,6 +313,8 @@ static int metric_delete_inner (metric_tree *tree, labels_t *labels, expire_tree
 				f->enabled = q->enabled;
 				f->percentile_buf = q->percentile_buf;
 				f->u = q->u; /* bit-exact union copy (d/i/s/list share storage) */
+				f->sample_ts_ms = q->sample_ts_ms;
+				f->sample_ts_set = q->sample_ts_set;
 				q->percentile_buf = NULL;
 				if (f->percentile_buf && f->percentile_buf->window_sec > 0 &&
 					f->percentile_buf->ns)
@@ -361,39 +367,153 @@ static void metric_refresh_expire(metric_node *mnode, expire_tree *expiretree, i
 	expire_arm(expiretree, new_key, mnode);
 }
 
-void metric_gset(metric_node *mnode, int8_t type, void* value, expire_tree *expiretree, int64_t ttl)
+static int metric_sample_ts_accept(metric_node *mnode, int64_t sample_ts_ms, uint8_t sample_ts_set)
 {
-	if (type == DATATYPE_INT)
-		mnode->i += *(int64_t*)value;
-	else if (type == DATATYPE_UINT)
-		mnode->u += *(uint64_t*)value;
-	else if (type == DATATYPE_DOUBLE)
+	/* No timestamp supplied: the new sample is timestamp-less, so drop any
+	   previously stored sample timestamp. Keeping it would re-export a stale
+	   timestamp for every later native/statsd update. */
+	if (!sample_ts_set)
 	{
-		if (isnan(*(double*)value) || isinf(*(double*)value))
-			{}
-		else
-			mnode->d += *(double*)value;
+		mnode->sample_ts_ms = 0;
+		mnode->sample_ts_set = 0;
+		return 1;
 	}
-
-	metric_refresh_expire(mnode, expiretree, ttl);
+	/* Older samples never overwrite a newer sample for the same series. */
+	if (mnode->sample_ts_set && sample_ts_ms < mnode->sample_ts_ms)
+		return 0;
+	mnode->sample_ts_ms = sample_ts_ms;
+	mnode->sample_ts_set = 1;
+	return 1;
 }
 
-void metric_set(metric_node *mnode, int8_t type, void* value, expire_tree *expiretree, int64_t ttl)
+static double metric_node_as_double(metric_node *mnode)
 {
+	if (mnode->type == DATATYPE_INT)
+		return (double)mnode->i;
+	if (mnode->type == DATATYPE_UINT)
+		return (double)mnode->u;
+	if (mnode->type == DATATYPE_DOUBLE)
+		return mnode->d;
+	return 0.0;
+}
+
+/* Accumulate `value` into `mnode` with explicit promotion rules. Integral
+   values stay integral while the result is representable; otherwise the
+   series is promoted to double (documented precision loss beyond 2^53). */
+static void metric_node_accumulate(metric_node *mnode, int8_t type, void *value)
+{
+	if (type == DATATYPE_INT)
+	{
+		int64_t add = *(int64_t *)value;
+		if (mnode->type == DATATYPE_INT)
+		{
+			int64_t sum;
+			if (!__builtin_add_overflow(mnode->i, add, &sum))
+			{
+				mnode->i = sum;
+				return;
+			}
+			mnode->type = DATATYPE_DOUBLE;
+			mnode->d = (double)mnode->i + (double)add;
+			return;
+		}
+		if (mnode->type == DATATYPE_UINT)
+		{
+			if (add >= 0)
+			{
+				uint64_t sum;
+				if (!__builtin_add_overflow(mnode->u, (uint64_t)add, &sum))
+				{
+					mnode->u = sum;
+					return;
+				}
+			}
+			mnode->type = DATATYPE_DOUBLE;
+			mnode->d = (double)mnode->u + (double)add;
+			return;
+		}
+		mnode->type = DATATYPE_DOUBLE;
+		mnode->d = metric_node_as_double(mnode) + (double)add;
+		return;
+	}
+	if (type == DATATYPE_UINT)
+	{
+		uint64_t add = *(uint64_t *)value;
+		if (mnode->type == DATATYPE_UINT)
+		{
+			uint64_t sum;
+			if (!__builtin_add_overflow(mnode->u, add, &sum))
+			{
+				mnode->u = sum;
+				return;
+			}
+			mnode->type = DATATYPE_DOUBLE;
+			mnode->d = (double)mnode->u + (double)add;
+			return;
+		}
+		if (mnode->type == DATATYPE_INT)
+		{
+			if (mnode->i >= 0 && add <= (uint64_t)INT64_MAX)
+			{
+				int64_t sum;
+				if (!__builtin_add_overflow(mnode->i, (int64_t)add, &sum))
+				{
+					mnode->i = sum;
+					return;
+				}
+			}
+			mnode->type = DATATYPE_DOUBLE;
+			mnode->d = (double)mnode->i + (double)add;
+			return;
+		}
+		mnode->type = DATATYPE_DOUBLE;
+		mnode->d = metric_node_as_double(mnode) + (double)add;
+		return;
+	}
+	if (type == DATATYPE_DOUBLE)
+	{
+		double add = *(double *)value;
+		mnode->d = metric_node_as_double(mnode) + add;
+		mnode->type = DATATYPE_DOUBLE;
+		return;
+	}
+}
+
+int metric_gset_ts(metric_node *mnode, int8_t type, void* value, expire_tree *expiretree, int64_t ttl, int64_t sample_ts_ms, uint8_t sample_ts_set)
+{
+	if (!metric_sample_ts_accept(mnode, sample_ts_ms, sample_ts_set))
+		return 0;
+
+	metric_node_accumulate(mnode, type, value);
+	metric_refresh_expire(mnode, expiretree, ttl);
+	return 1;
+}
+
+int metric_set_ts(metric_node *mnode, int8_t type, void* value, expire_tree *expiretree, int64_t ttl, int64_t sample_ts_ms, uint8_t sample_ts_set)
+{
+	if (!metric_sample_ts_accept(mnode, sample_ts_ms, sample_ts_set))
+		return 0;
+
 	mnode->type = type;
 	if (type == DATATYPE_INT)
 		mnode->i = *(int64_t*)value;
 	else if (type == DATATYPE_UINT)
 		mnode->u = *(uint64_t*)value;
 	else if (type == DATATYPE_DOUBLE)
-	{
-		if (isnan(*(double*)value) || isinf(*(double*)value))
-			mnode->d = 0;
-		else
-			mnode->d = *(double*)value;
-	}
+		mnode->d = *(double*)value;
 
 	metric_refresh_expire(mnode, expiretree, ttl);
+	return 1;
+}
+
+void metric_gset(metric_node *mnode, int8_t type, void* value, expire_tree *expiretree, int64_t ttl)
+{
+	metric_gset_ts(mnode, type, value, expiretree, ttl, 0, 0);
+}
+
+void metric_set(metric_node *mnode, int8_t type, void* value, expire_tree *expiretree, int64_t ttl)
+{
+	metric_set_ts(mnode, type, value, expiretree, ttl, 0, 0);
 }
 
 void metrictree_show(metric_node *x)
@@ -449,10 +569,52 @@ void metric_build (char *namespace, string *s)
 	}
 }
 
-void metrictree_str_build(metric_node *x, string *str, namespace_struct *ns, char *last_family, size_t last_family_size, int openmetrics)
+typedef struct metrictree_family_seen
+{
+	tommy_node node;
+	char *key;
+} metrictree_family_seen;
+
+static int metrictree_family_seen_compare(const void *arg, const void *obj)
+{
+	return strcmp((const char *)arg, ((const metrictree_family_seen *)obj)->key);
+}
+
+static int metrictree_family_seen_add(alligator_ht *seen, const char *family)
+{
+	metrictree_family_seen *node;
+	uint32_t hash;
+
+	if (!seen || !family)
+		return 1;
+	hash = tommy_strhash_u32(0, family);
+	if (alligator_ht_search(seen, metrictree_family_seen_compare, family, hash))
+		return 0;
+	node = calloc(1, sizeof(*node));
+	if (!node)
+		return 1;
+	node->key = strdup(family);
+	if (!node->key)
+	{
+		free(node);
+		return 1;
+	}
+	alligator_ht_insert(seen, &node->node, node, hash);
+	return 1;
+}
+
+static void metrictree_family_seen_free_foreach(void *funcarg, void *arg)
+{
+	(void)funcarg;
+	metrictree_family_seen *node = arg;
+	free(node->key);
+	free(node);
+}
+
+void metrictree_str_build(metric_node *x, string *str, namespace_struct *ns, char *last_family, size_t last_family_size, alligator_ht *emitted_families, int openmetrics)
 {
 	if ( x->child[LEFT] )
-		metrictree_str_build(x->child[LEFT], str, ns, last_family, last_family_size, openmetrics);
+		metrictree_str_build(x->child[LEFT], str, ns, last_family, last_family_size, emitted_families, openmetrics);
 
 	labels_t *labels = x->labels;
 	char family_buf[256];
@@ -460,7 +622,9 @@ void metrictree_str_build(metric_node *x, string *str, namespace_struct *ns, cha
 	const char *family_name = prom_family_exposition_resolve(ns, labels->key, &meta, family_buf, sizeof(family_buf));
 	size_t family_name_len = strlen(family_name);
 
-	if (!last_family[0] || strcmp(last_family, family_name))
+	int emit_headers = (!last_family[0] || strcmp(last_family, family_name)) &&
+	                   metrictree_family_seen_add(emitted_families, family_name);
+	if (emit_headers)
 	{
 		string_cat(str, "# HELP ", 7);
 		string_cat(str, (char *)family_name, family_name_len);
@@ -503,7 +667,7 @@ void metrictree_str_build(metric_node *x, string *str, namespace_struct *ns, cha
 			string_cat(str, ",", 1);
 		string_cat(str, labels->name, labels->name_len);
 		string_cat(str, "=\"", 2);
-		string_cat(str, labels->key, labels->key_len);
+		string_cat_label_value(str, labels->key, labels->key_len);
 		string_cat(str, "\"", 1);
 
 		labels = labels->next;
@@ -521,10 +685,16 @@ void metrictree_str_build(metric_node *x, string *str, namespace_struct *ns, cha
 		string_uint(str, x->u);
 	else if (type == DATATYPE_DOUBLE)
 		string_double(str, x->d);
+	if (x->sample_ts_set)
+	{
+		char ts[METRIC_NUMBER_MAX_TEXT];
+		string_cat(str, " ", 1);
+		string_cat(str, ts, metric_timestamp_format(ts, sizeof(ts), x->sample_ts_ms, openmetrics));
+	}
 	string_cat(str, "\n", 1);
 
 	if ( x->child[RIGHT] )
-		metrictree_str_build(x->child[RIGHT], str, ns, last_family, last_family_size, openmetrics);
+		metrictree_str_build(x->child[RIGHT], str, ns, last_family, last_family_size, emitted_families, openmetrics);
 }
 
 static int carg_has_scrape_transforms(context_arg *carg)
@@ -578,8 +748,19 @@ void metric_str_build (char *namespace, string *str, int openmetrics, context_ar
 		else
 		{
 			char last_family[256] = "";
-			metrictree_str_build(tree->root, str, ns, last_family, sizeof(last_family), openmetrics);
+			alligator_ht *emitted_families = alligator_ht_init(NULL);
+			metrictree_str_build(tree->root, str, ns, last_family, sizeof(last_family), emitted_families, openmetrics);
+			if (emitted_families)
+			{
+				alligator_ht_foreach_arg(emitted_families, metrictree_family_seen_free_foreach, NULL);
+				alligator_ht_done(emitted_families);
+				free(emitted_families);
+			}
 		}
+		static const char exposed_help[] = "# HELP alligator_metrics_exposed_total Number of metric series exposed by this endpoint.\n";
+		static const char exposed_type[] = "# TYPE alligator_metrics_exposed_total gauge\n";
+		string_cat(str, (char *)exposed_help, sizeof(exposed_help) - 1);
+		string_cat(str, (char *)exposed_type, sizeof(exposed_type) - 1);
 		string_cat(str, "alligator_metrics_exposed_total ", 32);
 		string_int(str, (tree->count + 1));
 		string_cat(str, "\n", 1);
@@ -840,13 +1021,18 @@ int64_t metric_get_int(void *value, int8_t type)
 	if (type == DATATYPE_INT)
 		ret = *(int64_t*)value;
 	else if (type == DATATYPE_UINT)
-		ret = *(uint64_t*)value;
+		ret = *(uint64_t*)value >= (uint64_t)INT64_MAX ? INT64_MAX : (int64_t)*(uint64_t*)value;
 	else if (type == DATATYPE_DOUBLE)
 	{
-		if (isnan(*(double*)value) || isinf(*(double*)value))
+		double d = *(double*)value;
+		if (isnan(d))
 			ret = 0;
+		else if (d >= (double)INT64_MAX)
+			ret = INT64_MAX;
+		else if (d <= (double)INT64_MIN)
+			ret = INT64_MIN;
 		else
-			ret = *(double*)value;
+			ret = (int64_t)d;
 	}
 	else
 		ret = 0;
@@ -854,24 +1040,15 @@ int64_t metric_get_int(void *value, int8_t type)
 	return ret;
 }
 
-int64_t metric_get_double(void *value, int8_t type)
+double metric_get_double(void *value, int8_t type)
 {
-	double ret;
 	if (type == DATATYPE_INT)
-		ret = *(int64_t*)value;
-	else if (type == DATATYPE_UINT)
-		ret = *(uint64_t*)value;
-	else if (type == DATATYPE_DOUBLE)
-	{
-		if (isnan(*(double*)value) || isinf(*(double*)value))
-			ret = 0;
-		else
-			ret = *(double*)value;
-	}
-	else
-		ret = 0;
-
-	return ret;
+		return (double)*(int64_t*)value;
+	if (type == DATATYPE_UINT)
+		return (double)*(uint64_t*)value;
+	if (type == DATATYPE_DOUBLE)
+		return *(double*)value;
+	return 0.0;
 }
 
 // examples for use

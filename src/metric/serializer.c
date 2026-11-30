@@ -1,4 +1,5 @@
 #include "common/selector.h"
+#include "common/numeric.h"
 #include "metric/namespace.h"
 #include "metric/metric_types.h"
 #include "common/rtime.h"
@@ -23,6 +24,52 @@
 #define CASSANDRA_INSERT_FIELDS "(time, id, value"
 extern aconf *ac;
 void otlp_protobuf_serialize(metric_node *x, serializer_context *sc, alligator_ht *add_labels);
+
+typedef struct serializer_family_seen
+{
+	tommy_node node;
+	char *key;
+} serializer_family_seen;
+
+static int serializer_family_seen_compare(const void *arg, const void *obj)
+{
+	return strcmp((const char *)arg, ((const serializer_family_seen *)obj)->key);
+}
+
+static int serializer_family_seen_add(serializer_context *sc, const char *family)
+{
+	serializer_family_seen *seen;
+	uint32_t hash;
+
+	if (!sc || !family)
+		return 1;
+	if (!sc->emitted_families)
+		return 1;
+
+	hash = tommy_strhash_u32(0, family);
+	if (alligator_ht_search(sc->emitted_families, serializer_family_seen_compare, family, hash))
+		return 0;
+
+	seen = calloc(1, sizeof(*seen));
+	if (!seen)
+		return 1;
+	seen->key = strdup(family);
+	if (!seen->key)
+	{
+		free(seen);
+		return 1;
+	}
+	alligator_ht_insert(sc->emitted_families, &seen->node, seen, hash);
+	return 1;
+}
+
+static void serializer_family_seen_free_foreach(void *funcarg, void *arg)
+{
+	(void)funcarg;
+	serializer_family_seen *seen = arg;
+	free(seen->key);
+	free(seen);
+}
 
 /* metricstransform export: rewrite label key and/or value. Caller frees *tk_out and *tv_out when non-NULL. */
 static void metric_serializer_label_kv_transform(
@@ -224,6 +271,7 @@ serializer_context *serializer_init(int serializer, string *str, char delimiter,
 
 	sc->last_metric = "";
 	sc->last_family[0] = '\0';
+	sc->emitted_families = alligator_ht_init(NULL);
 
 	return sc;
 }
@@ -269,6 +317,13 @@ void serializer_free(serializer_context *sc)
 	if (sc->index_name)
 		string_free(sc->index_name);
 
+	if (sc->emitted_families)
+	{
+		alligator_ht_foreach_arg(sc->emitted_families, serializer_family_seen_free_foreach, NULL);
+		alligator_ht_done(sc->emitted_families);
+		free(sc->emitted_families);
+	}
+
 	free(sc);
 }
 
@@ -292,12 +347,22 @@ json_t *metric_value_serialize_json(metric_node *x)
 	{
 		if (x->u <= (uint64_t)INT64_MAX)
 			return json_integer((json_int_t)x->u);
-		return json_real((double)x->u);
+		/* JSON/jansson integers are int64; keep the exact value as text
+		   instead of silently wrapping through a double. */
+		{
+			char buf[METRIC_NUMBER_MAX_TEXT];
+			metric_uint_format(buf, sizeof(buf), x->u);
+			return json_string(buf);
+		}
 	}
 	else if (type == DATATYPE_DOUBLE)
 	{
 		if (isnan(x->d) || isinf(x->d))
-			return json_real(0.0);
+		{
+			char buf[METRIC_NUMBER_MAX_TEXT];
+			metric_double_format(buf, sizeof(buf), x->d);
+			return json_string(buf);
+		}
 		return json_real(x->d);
 	}
 
@@ -335,6 +400,13 @@ static void serializer_openmetrics_emit_family_headers(serializer_context *sc, c
 	family_name_len = strlen(family_name);
 	if (sc->last_family[0] && !strcmp(sc->last_family, family_name))
 		return;
+	/* Ordering in the metric tree can interleave components of one family.
+	   Emit each family once per scrape regardless of traversal order. */
+	if (!serializer_family_seen_add(sc, family_name))
+	{
+		sc->last_family[0] = '\0';
+		return;
+	}
 
 	string_cat(sc->str, "# HELP ", 7);
 	string_cat(sc->str, (char *)family_name, family_name_len);
@@ -405,7 +477,10 @@ void serialize_json(metric_node *x, serializer_context *sc, alligator_ht *add_la
 	json_t *sample_value = metric_value_serialize_json(x);
 	json_t *sample_expire = json_integer(x->expire_node ? x->expire_node->key : 0);
 	r_time time = setrtime();
-	json_t *sample_timestamp = json_integer(time.sec * 1000 + time.nsec / 1000000);
+	int64_t sample_ts = x->sample_ts_set
+		? x->sample_ts_ms
+		: (int64_t)time.sec * 1000 + (int64_t)(time.nsec / 1000000);
+	json_t *sample_timestamp = json_integer(sample_ts);
 
 	json_t *sample = json_object();
 	json_array_object_insert(sample, "timestamp", sample_timestamp);
@@ -494,8 +569,13 @@ void serialize_otlp(metric_node *x, serializer_context *sc, alligator_ht *add_la
 		alligator_ht_foreach_arg(add_labels, otlp_add_label_foreach, attrs);
 	}
 
-	now = setrtime();
-	tns = now.sec * 1000000000ULL + now.nsec;
+	if (x->sample_ts_set)
+		tns = (uint64_t)x->sample_ts_ms * 1000000ULL;
+	else
+	{
+		now = setrtime();
+		tns = (uint64_t)now.sec * 1000000000ULL + (uint64_t)now.nsec;
+	}
 	snprintf(timestr, sizeof(timestr), "%" PRIu64, tns);
 
 	dp = json_object();
@@ -647,7 +727,7 @@ void openmetrics_add_label_foreach(void *funcarg, void* arg)
 
 	string_cat(res, labelscont->name, strlen(labelscont->name));
 	string_cat(res, "=\"", 2);
-	string_cat(res, labelscont->key, strlen(labelscont->key));
+	string_cat_label_value(res, labelscont->key, strlen(labelscont->key));
 	string_cat(res, "\"", 1);
 }
 
@@ -708,11 +788,11 @@ void serialize_openmetrics(metric_node *x, serializer_context *sc, alligator_ht 
 			string_cat(res, "=\"", 2);
 			if (tv)
 			{
-				string_cat(res, tv, strlen(tv));
+				string_cat_label_value(res, tv, strlen(tv));
 				free(tv);
 			}
 			else
-				string_cat(res, labels->key, labels->key_len);
+				string_cat_label_value(res, labels->key, labels->key_len);
 			if (tk)
 				free(tk);
 			string_cat(res, "\"", 1);
@@ -722,10 +802,15 @@ void serialize_openmetrics(metric_node *x, serializer_context *sc, alligator_ht 
 
 	if (!init)
 		string_cat(res, "}", 1);
-
 	string_cat(res, " ", 1);
 
 	metric_value_serialize_string(x, res);
+	if (x->sample_ts_set)
+	{
+		char ts[METRIC_NUMBER_MAX_TEXT];
+		string_cat(res, " ", 1);
+		string_cat(res, ts, metric_timestamp_format(ts, sizeof(ts), x->sample_ts_ms, sc->openmetrics));
+	}
 	string_cat(res, "\n", 1);
 	if (new_name)
 		free(new_name);

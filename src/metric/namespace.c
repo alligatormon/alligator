@@ -86,7 +86,7 @@ static int prom_family_ends_with(const char *name, const char *suffix, size_t *b
 
 int prom_family_strip_histogram_suffix(const char *metric_name, char *base_out, size_t base_out_size)
 {
-	static const char *const suffixes[] = {"_bucket", "_count", "_sum"};
+	static const char *const suffixes[] = {"_bucket", "_count", "_sum", "_created", "_gcount", "_gsum"};
 	if (!metric_name || !base_out || base_out_size == 0)
 		return 0;
 
@@ -106,7 +106,7 @@ int prom_family_strip_histogram_suffix(const char *metric_name, char *base_out, 
 
 int prom_family_strip_summary_suffix(const char *metric_name, char *base_out, size_t base_out_size)
 {
-	static const char *const suffixes[] = {"_quantile", "_count", "_sum"};
+	static const char *const suffixes[] = {"_quantile", "_count", "_sum", "_created"};
 	if (!metric_name || !base_out || base_out_size == 0)
 		return 0;
 
@@ -159,6 +159,26 @@ const char *prom_family_exposition_resolve(namespace_struct *ns, const char *met
 		}
 	}
 
+	/* OpenMetrics exposes a counter typed as `x` as the sample `x_total`.
+	   Keep the family header attached to the declared name. */
+	{
+		size_t base_len = 0;
+		if (prom_family_ends_with(metric_name, "_total", &base_len) && base_len < sizeof(base))
+		{
+			metric_family_metadata *base_meta;
+			memcpy(base, metric_name, base_len);
+			base[base_len] = '\0';
+			base_meta = namespace_metric_family_get(ns, base);
+			if (base_meta && base_meta->type == METRIC_TYPE_COUNTER && buf && buf_size)
+			{
+				if (meta_out)
+					*meta_out = base_meta;
+				strlcpy(buf, base, buf_size);
+				return buf;
+			}
+		}
+	}
+
 	if (meta_out)
 		*meta_out = namespace_metric_family_get(ns, metric_name);
 	return metric_name;
@@ -184,7 +204,7 @@ void prom_help_escape_and_cat(string *str, const char *help)
 		char ch[2] = {help[i], 0};
 		if (help[i] == '\\' || help[i] == '"')
 			string_cat(str, "\\", 1);
-		if (help[i] == '\n')
+		if (help[i] == '\n' || help[i] == '\r')
 			string_cat(str, "\\n", 2);
 		else
 			string_cat(str, ch, 1);

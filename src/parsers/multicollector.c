@@ -11,6 +11,7 @@
 #include "common/http.h"
 #include "common/aggregator.h"
 #include "common/validator.h"
+#include "common/numeric.h"
 #include "cluster/pass.h"
 #include "metric/metric_types.h"
 #include "common/logs.h"
@@ -18,6 +19,9 @@
 #define METRIC_NAME_SIZE 255
 #define MAX_LABEL_COUNT 10
 #define MC_LINE_SNIPPET_MAX 120
+/* Explicit upper bound for a single exposition line. Longer lines are
+   reported as ingestion errors instead of being silently split/truncated. */
+#define MC_MAX_LINE_LENGTH (1024 * 1024)
 
 static void multicollector_warn_reject(context_arg *carg, const char *reason, const char *str)
 {
@@ -129,22 +133,26 @@ static void register_histogram_aggregation_series(alligator_ht *counter_names, c
 
 
 // metric name is a label value
-int multicollector_get_metric_name(uint64_t *cur, const char *str, const size_t size, char *s2)
+int multicollector_get_metric_name(uint64_t *cur, const char *str, const size_t size, char *s2, int prom)
 {
 	if (!str || !s2 || *cur >= size) {
 		if (s2)
 			*s2 = 0;
 		return 0;
 	}
-	char *ptr_to_start = strstr(str+*cur, "{");
 	uint64_t syms = 0;
-	if (ptr_to_start)
+	if (prom)
 	{
-		syms = strcspn(str+*cur, "\t\r={},# ");
+		/* Prometheus names may contain ':'. Stop only at syntax delimiters. */
+		syms = strcspn(str+*cur, "\t\r={} ");
 	}
 	else
 	{
-		syms = strcspn(str+*cur, "\t\r=:{},# ");
+		char *ptr_to_start = strstr(str+*cur, "{");
+		if (ptr_to_start)
+			syms = strcspn(str+*cur, "\t\r={},# ");
+		else
+			syms = strcspn(str+*cur, "\t\r=:{},# ");
 	}
 
 	size_t copy_size = syms < (METRIC_NAME_SIZE - 1) ? syms : (METRIC_NAME_SIZE - 1);
@@ -233,6 +241,114 @@ int multicollector_skip_spaces(uint64_t *cur, const char *str, const size_t size
 	*cur = *cur + syms;
 
 	return syms;
+}
+
+/* Reject timestamps implausibly far in the future: one bad sample must not be
+   able to freeze a series forever by making every later sample "older". */
+#define MC_MAX_FUTURE_SKEW_MS (24LL * 3600LL * 1000LL)
+
+/* Parse "<value>[ <timestamp>]" starting at *cur. The whole remainder of the
+   line must be consumed (apart from trailing whitespace, comments and
+   OpenMetrics exemplars). */
+static int multicollector_parse_value_ts(const char *str, size_t size, uint64_t *cur, int allow_ts,
+    metric_number *out, int64_t *ts_ms, uint8_t *ts_set)
+{
+	size_t i = (size_t)*cur;
+	size_t len = strcspn(str + i, " \t\r\n");
+	metric_number parsed;
+
+	if (!len || !metric_number_parse(str + i, len, &parsed))
+	{
+		*cur = i + len;
+		return 0;
+	}
+	i += len;
+	*out = parsed;
+
+	i += strspn(str + i, " \t\r");
+	if (allow_ts && i < size && str[i] && str[i] != '\n' && str[i] != '#')
+	{
+		size_t tlen = strcspn(str + i, " \t\r\n");
+		metric_number t;
+		if (!metric_number_parse(str + i, tlen, &t) ||
+		    (t.kind != METRIC_NUMBER_INT && t.kind != METRIC_NUMBER_UINT))
+		{
+			*cur = i + tlen;
+			return 0;
+		}
+		if (t.kind == METRIC_NUMBER_UINT && t.u > (uint64_t)INT64_MAX)
+		{
+			*cur = i + tlen;
+			return 0;
+		}
+		int64_t ts = t.kind == METRIC_NUMBER_INT ? t.i : (int64_t)t.u;
+		r_time now = setrtime();
+		int64_t now_ms = (int64_t)now.sec * 1000 + now.nsec / 1000000;
+		if (ts > now_ms + MC_MAX_FUTURE_SKEW_MS)
+		{
+			*cur = i + tlen;
+			return 0;
+		}
+		ts_ms && (*ts_ms = ts);
+		ts_set && (*ts_set = 1);
+		i += tlen;
+		i += strspn(str + i, " \t\r");
+	}
+	/* Comments and OpenMetrics exemplars start with '#': ignore the tail. */
+	if (i < size && str[i] == '#')
+	{
+		*cur = i;
+		return 1;
+	}
+	if (i < size && str[i] && str[i] != '\n')
+	{
+		*cur = i;
+		return 0;
+	}
+	*cur = i;
+	return 1;
+}
+
+/* Read one bounded line, growing *buf when needed. Returns:
+   0 = end of input, -1 = line exceeds max_line (consumed), 1 = line read. */
+static int multicollector_read_line(const char *str, size_t len, int64_t *cnt,
+    char **buf, size_t *cap, size_t max_line, size_t *out_len)
+{
+	int64_t pos;
+	size_t line_len;
+	size_t need;
+
+	if (!str || !buf || !cap || !cnt || *cnt < 0 || *cnt >= (int64_t)len)
+		return 0;
+
+	pos = *cnt;
+	line_len = 0;
+	while (pos + (int64_t)line_len < (int64_t)len && str[pos + line_len] != '\n')
+		line_len++;
+
+	*cnt = pos + (int64_t)line_len + (pos + (int64_t)line_len < (int64_t)len ? 1 : 0);
+
+	if (line_len > max_line)
+		return -1;
+
+	need = line_len + 1;
+	if (need > *cap)
+	{
+		size_t newcap = *cap ? *cap : 4096;
+		char *nb;
+		while (newcap < need)
+			newcap *= 2;
+		nb = realloc(*buf, newcap);
+		if (!nb)
+			return -1;
+		*buf = nb;
+		*cap = newcap;
+	}
+	memcpy(*buf, str + pos, line_len);
+	(*buf)[line_len] = 0;
+	if (out_len)
+		*out_len = line_len;
+	return 1;
 }
 
 extern uint64_t fgets_counter;
@@ -339,22 +455,58 @@ uint8_t multicollector_field_get(char *str, size_t size, alligator_ht *lbl, cont
 {
 	carg_or_glog(carg, L_TRACE, "multicollector: parse metric string '%s'\n", str);
 	r_time start_parsing = setrtime();
-	double value = 0;
+	metric_number value;
+	value.kind = METRIC_NUMBER_INVALID;
 	uint64_t i = 0;
 	int is_prom = 0;
 	int rc;
 	int8_t increment = 0;
+	int64_t sample_ts_ms = 0;
+	uint8_t sample_ts_set = 0;
 	char template_name[METRIC_NAME_SIZE];
 	char metric_name[METRIC_NAME_SIZE];
 	multicollector_skip_spaces(&i, str, size);
-	size_t metric_len = multicollector_get_metric_name(&i, str, size, template_name);
+	/* Classify before scanning the name: StatsD tags use ':' directly after
+	   the name, Prometheus names are allowed to contain ':'. */
+	{
+		size_t w = strcspn(str, " \t\r\n");
+		const char *brace = memchr(str, '{', w);
+		if (brace)
+			is_prom = 1;
+		else if (memchr(str, '|', w))
+			is_prom = 0;
+		else
+		{
+			const char *colon = memchr(str, ':', w);
+			if (colon && (size_t)(colon - str) + 1 < w)
+			{
+				char c = colon[1];
+				is_prom = !(isdigit((unsigned char)c) || c == '-' || c == '+' || c == '.');
+			}
+			else
+				is_prom = 1;
+		}
+	}
+	size_t metric_len = multicollector_get_metric_name(&i, str, size, template_name, is_prom);
 	//printf("multicollector from '%s' to '%s'\n", str, template_name);
+
+	/* The token must fit the fixed-size buffer; a longer name would otherwise
+	   make the validator read past metric_name (and validate stale bytes after
+	   a mapping rewrite). */
+	if (metric_len + 1 > sizeof(metric_name))
+	{
+		labels_hash_free(lbl);
+		multicollector_warn_reject(carg, "metric name too long", str);
+		return 0;
+	}
 
 	// pass mapping
 	mapping_metric *mm = NULL;
 	strlcpy(metric_name, template_name, metric_len+1);
+	size_t metric_copy_len = strnlen(metric_name, sizeof(metric_name));
 	//printf("copy metric name %s from '%s' with size %zu\n", metric_name, template_name, metric_len);
-	if (!metric_name_validator_promstatsd(metric_name, metric_len))
+	if (is_prom ? !prometheus_metric_name_valid(metric_name, metric_copy_len)
+	            : !metric_name_validator_promstatsd(metric_name, metric_copy_len))
 	{
 		labels_hash_free(lbl);
 		multicollector_warn_reject(carg, "invalid metric name", str);
@@ -473,9 +625,9 @@ uint8_t multicollector_field_get(char *str, size_t size, alligator_ht *lbl, cont
 
 			if (metric_name_validator(label_name, label_name_size))
 			{
-				metric_label_value_validator_normalizer(label_key, strlen(label_key));
-
-				prometheus_metric_name_normalizer(label_name, label_name_size);
+				/* Store the raw value; escaping happens once in the
+				   exposition writers. Mutating here loses data and can
+				   forge Prometheus syntax. */
 				labels_hash_insert_nocache(lbl, label_name, label_key);
 			}
 			else
@@ -516,8 +668,13 @@ uint8_t multicollector_field_get(char *str, size_t size, alligator_ht *lbl, cont
 		i += strcspn(str+i, " \t");
 		i += strspn(str+i, " \t");
 
-		carg_or_glog(carg, L_TRACE, "> prometheus labels value: %lf (sym: %"u64"/%s)\n", atof(str+i), i, str+i);
-		value = atof(str+i);
+		if (!multicollector_parse_value_ts(str, size, &i, is_prom, &value, &sample_ts_ms, &sample_ts_set))
+		{
+			labels_hash_free(lbl);
+			multicollector_warn_reject(carg, "invalid sample value", str);
+			return 0;
+		}
+		carg_or_glog(carg, L_TRACE, "> prometheus labels value: %lf (sym: %"u64"/%s)\n", metric_number_to_double(&value), i, str+i);
 	}
 	else if (str[i] == ':' || str[i] == '#' || str[i] == ',')
 	{
@@ -535,16 +692,27 @@ uint8_t multicollector_field_get(char *str, size_t size, alligator_ht *lbl, cont
 		if ((str[i] == '+') || (str[i] == '-'))
 		{
 			increment = 1;
-			value = 1;
+			size_t vlen = strcspn(str+i, "|# \t\r\n");
+			if (!metric_number_parse(str+i, vlen, &value))
+			{
+				labels_hash_free(lbl);
+				return 0;
+			}
 		}
 		else
 		{
-			carg_or_glog(carg, L_TRACE, "> statsd value: %lf (sym: %"u64"/%s)\n", atof(str+i), i, str+i);
-			value = atof(str+i);
+			size_t vlen = strcspn(str+i, "|# \t\r\n");
+			if (!metric_number_parse(str+i, vlen, &value))
+			{
+				labels_hash_free(lbl);
+				multicollector_warn_reject(carg, "invalid statsd value", str);
+				return 0;
+			}
+			carg_or_glog(carg, L_TRACE, "> statsd value: %lf (sym: %"u64"/%s)\n", metric_number_to_double(&value), i, str+i);
 			if (strstr(str+i, "|c"))
 			{
 				increment = 1;
-				carg_or_glog(carg, L_TRACE, "> statsd value increment: %lf (sym: %"u64"/%s)\n", atof(str+i), i, str+i);
+				carg_or_glog(carg, L_TRACE, "> statsd value increment: %lf (sym: %"u64"/%s)\n", metric_number_to_double(&value), i, str+i);
 			}
 		}
 
@@ -554,30 +722,40 @@ uint8_t multicollector_field_get(char *str, size_t size, alligator_ht *lbl, cont
 		// don't need free labels
 		parse_statsd_labels(str, &i, size, &lbl, carg);
 	}
-	else if (isdigit((unsigned char)str[i]))
-	{
-		// prometheus without labels
-		carg_or_glog(carg, L_TRACE, "> prometheus value: %lf (sym: %"u64"/%s)\n", atof(str+i), i, str+i);
-		value = atof(str+i);
-	}
 	else
 	{
-		char *endptr = NULL;
-		double parsed = strtod(str + i, &endptr);
-		if (endptr == str + i)
+		/* Prometheus without labels (or a signed/special value). */
+		if (!multicollector_parse_value_ts(str, size, &i, is_prom, &value, &sample_ts_ms, &sample_ts_set))
 		{
 			labels_hash_free(lbl);
+			multicollector_warn_reject(carg, "invalid sample value", str);
 			return 0;
 		}
-		carg_or_glog(carg, L_TRACE, "> prometheus value: %lf (sym: %"u64"/%s)\n", parsed, i, str+i);
-		value = parsed;
+		carg_or_glog(carg, L_TRACE, "> prometheus value: %lf (sym: %"u64"/%s)\n", metric_number_to_double(&value), i, str+i);
 	}
 
-	// replacing dot symbols and other from metric
+	// Reject names that are not valid Prometheus names instead of silently
+	// rewriting characters (which would merge distinct series such as
+	// a.b, a-b and a_b). Non-Prometheus (statsd/graphite) keeps the legacy
+	// normalization for backward compatibility.
 	if (is_prom)
-		prometheus_metric_name_normalizer(metric_name, metric_len);
+	{
+		size_t final_len = strnlen(metric_name, sizeof(metric_name));
+		if (final_len >= sizeof(metric_name))
+		{
+			labels_hash_free(lbl);
+			multicollector_warn_reject(carg, "mapped metric name too long", str);
+			return 0;
+		}
+		if (!prometheus_metric_name_valid(metric_name, final_len))
+		{
+			labels_hash_free(lbl);
+			multicollector_warn_reject(carg, "invalid metric name", str);
+			return 0;
+		}
+	}
 	else
-		metric_name_normalizer(metric_name, metric_len);
+		metric_name_normalizer(metric_name, strnlen(metric_name, sizeof(metric_name)));
 	//metric_add_ret(metric_name, lbl, &value, DATATYPE_DOUBLE, mm);
 
 	r_time end_parsing = setrtime();
@@ -592,20 +770,25 @@ uint8_t multicollector_field_get(char *str, size_t size, alligator_ht *lbl, cont
 			data_type = dt->type;
 	}
 
-	if (cluster_pass(carg, metric_name, lbl, &value, DATATYPE_DOUBLE, data_type))
+	int8_t datatype = metric_number_datatype(&value);
+	void *value_ptr = datatype == DATATYPE_INT ? (void *)&value.i
+	                : datatype == DATATYPE_UINT ? (void *)&value.u
+	                : (void *)&value.d;
+
+	if (cluster_pass(carg, metric_name, lbl, value_ptr, datatype, data_type, sample_ts_ms, sample_ts_set))
 	{
 		carg_or_glog(carg, L_TRACE, "metric went to the replication, don't need to make: %s\n", metric_name);
 		labels_hash_free(lbl);
 		return 1;
 	}
 
-	carg_or_glog(carg, L_TRACE, "multicollector result: %lu %lf '%s'\n", pthread_self(), value, str);
+	carg_or_glog(carg, L_TRACE, "multicollector result: %lu %lf '%s'\n", pthread_self(), metric_number_to_double(&value), str);
 	if (increment)
-		metric_update(metric_name, lbl, &value, DATATYPE_DOUBLE, carg);
+		metric_update_ts(metric_name, lbl, value_ptr, datatype, carg, sample_ts_ms, sample_ts_set);
 	else if (data_type == METRIC_TYPE_COUNTER || data_type == METRIC_TYPE_HISTOGRAM)
-		metric_update(metric_name, lbl, &value, DATATYPE_DOUBLE, carg);
+		metric_update_ts(metric_name, lbl, value_ptr, datatype, carg, sample_ts_ms, sample_ts_set);
 	else
-		metric_add(metric_name, lbl, &value, DATATYPE_DOUBLE, carg);
+		metric_add_ttl_ts(metric_name, lbl, value_ptr, datatype, carg, NULL, -1, sample_ts_ms, sample_ts_set);
 
 	r_time end_metrictree = setrtime();
 
@@ -620,9 +803,10 @@ uint8_t multicollector_field_get(char *str, size_t size, alligator_ht *lbl, cont
 
 static void multicollector_text_parse(http_reply_data* http_data, char *str, size_t size, context_arg *carg)
 {
-	char tmp[65535];
+	char *tmp = NULL;
+	size_t tmp_cap = 0;
 	int64_t cnt = 0;
-	size_t tmp_len;
+	size_t tmp_len = 0;
 	if (!str)
 	{
 		str = http_data->body;
@@ -634,8 +818,15 @@ static void multicollector_text_parse(http_reply_data* http_data, char *str, siz
 	uint64_t rejected_lines = 0;
 	uint8_t skip_http_headers = 0;
 
-	while ( (tmp_len = char_fgets(str, tmp, sizeof(tmp), &cnt, size, carg)) )
+	int line_rc;
+	while ( (line_rc = multicollector_read_line(str, size, &cnt, &tmp, &tmp_cap, MC_MAX_LINE_LENGTH, &tmp_len)) )
 	{
+		if (line_rc < 0)
+		{
+			++rejected_lines;
+			carglog(carg, L_ERROR, "multicollector: metric line exceeds %d bytes, rejected\n", MC_MAX_LINE_LENGTH);
+			continue;
+		}
 		++fgets_counter;
 
 		/* Generic HTTP preamble filter for handler paths where http_data is NULL. */
@@ -677,7 +868,11 @@ static void multicollector_text_parse(http_reply_data* http_data, char *str, siz
 					continue;
 
 				strlcpy(metric_name, tmp + cursor, metric_size + 1);
-				prometheus_metric_name_normalizer(metric_name, strlen(metric_name));
+				if (!prometheus_metric_name_valid(metric_name, metric_size))
+				{
+					multicollector_warn_reject(carg, "invalid metric name in TYPE", tmp);
+					continue;
+				}
 				cursor += metric_size;
 				cursor += strspn(tmp + cursor, " \t");
 				uint8_t metric_type = metric_type_from_string(tmp + cursor);
@@ -731,7 +926,11 @@ static void multicollector_text_parse(http_reply_data* http_data, char *str, siz
 				if (metric_size >= sizeof(metric_name))
 					continue;
 				strlcpy(metric_name, tmp + cursor, metric_size + 1);
-				prometheus_metric_name_normalizer(metric_name, strlen(metric_name));
+				if (!prometheus_metric_name_valid(metric_name, metric_size))
+				{
+					multicollector_warn_reject(carg, "invalid metric name in HELP", tmp);
+					continue;
+				}
 				cursor += metric_size;
 				cursor += strspn(tmp + cursor, " \t");
 
@@ -821,6 +1020,8 @@ static void multicollector_text_parse(http_reply_data* http_data, char *str, siz
 		alligator_ht_done(counter_names);
 		free(counter_names);
 	}
+	if (tmp)
+		free(tmp);
 }
 
 void multicollector(http_reply_data* http_data, char *str, size_t size, context_arg *carg)

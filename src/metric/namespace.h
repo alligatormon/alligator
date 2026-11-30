@@ -57,6 +57,8 @@ typedef struct serializer_context {
 	namespace_struct *ns;
 	char *last_metric; // for SQL-like databases
 	char last_family[256]; // for OpenMetrics action # HELP/# TYPE headers
+	/* Families whose # HELP/# TYPE header was already emitted in this scrape. */
+	alligator_ht *emitted_families;
 	json_t *json;
 	string *str;
 	//string **multistring;
@@ -79,6 +81,9 @@ void metric_add(char *name, alligator_ht *labels, void* value, int8_t type, cont
 void metric_apply_context_labels(char *name, alligator_ht *labels, context_arg *carg);
 /* ttl_override > 0 bypasses get_ttl. ns_override NULL uses the carg namespace. */
 void metric_add_ttl(char *name, alligator_ht *labels, void* value, int8_t type, context_arg *carg, namespace_struct *ns_override, int64_t ttl_override);
+/* Timestamp-aware variants used by Prometheus text / persistence restore. */
+void metric_add_ttl_ts(char *name, alligator_ht *labels, void* value, int8_t type, context_arg *carg, namespace_struct *ns_override, int64_t ttl_override, int64_t sample_ts_ms, uint8_t sample_ts_set);
+void metric_update_ts(char *name, alligator_ht *labels, void* value, int8_t type, context_arg *carg, int64_t sample_ts_ms, uint8_t sample_ts_set);
 void quantile_window_register(namespace_struct *ns, metric_node *mnode);
 void quantile_window_detach(metric_node *mnode);
 void quantile_window_sweep(namespace_struct *ns);

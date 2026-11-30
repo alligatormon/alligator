@@ -990,6 +990,11 @@ alligator_ht *labels_dup(alligator_ht *labels)
 
 void metric_update(char *name, alligator_ht *labels, void* value, int8_t type, context_arg *carg)
 {
+	metric_update_ts(name, labels, value, type, carg, 0, 0);
+}
+
+void metric_update_ts(char *name, alligator_ht *labels, void* value, int8_t type, context_arg *carg, int64_t sample_ts_ms, uint8_t sample_ts_set)
+{
 	/* Ownership of `labels`: on success labels_initiate(..., no_del=0) consumes+frees
 	 * the HT. On filter deny (before initiate) we must free it here — same as metric_add_labelsN. */
 	if (!metric_filter_allow(carg, name, labels))
@@ -1014,7 +1019,7 @@ void metric_update(char *name, alligator_ht *labels, void* value, int8_t type, c
 	int64_t ttl = get_ttl(carg);
 
 	labels_t *labels_list = labels_initiate(ns, labels, name, NULL, ns, 0);
-	metric_node* mnode = metric_upsert(tree, labels_list, type, value, expiretree, ttl, 1, ns, 0);
+	metric_node* mnode = metric_upsert_ts(tree, labels_list, type, value, expiretree, ttl, 1, ns, 0, sample_ts_ms, sample_ts_set);
 
 	if (mnode)
 		mapping_processing(carg, mnode, metric_get_double(value, type));
@@ -1146,6 +1151,11 @@ void metric_update_labels7(char *name, void* value, int8_t type, context_arg *ca
 
 void metric_add_ttl(char *name, alligator_ht *labels, void* value, int8_t type, context_arg *carg, namespace_struct *ns_override, int64_t ttl_override)
 {
+	metric_add_ttl_ts(name, labels, value, type, carg, ns_override, ttl_override, 0, 0);
+}
+
+void metric_add_ttl_ts(char *name, alligator_ht *labels, void* value, int8_t type, context_arg *carg, namespace_struct *ns_override, int64_t ttl_override, int64_t sample_ts_ms, uint8_t sample_ts_set)
+{
 	//r_time start = setrtime();
 
 	/* Ownership of `labels`: success path → labels_initiate(..., no_del=0) consumes+frees.
@@ -1177,7 +1187,7 @@ void metric_add_ttl(char *name, alligator_ht *labels, void* value, int8_t type, 
 	int64_t ttl = ttl_override > 0 ? ttl_override : get_ttl(carg);
 
 	labels_t *labels_list = labels_initiate(ns, labels, name, NULL, ns, 0); // TODO: nodel:0 can make many new allocations in json_query
-	metric_node* mnode = metric_upsert(tree, labels_list, type, value, expiretree, ttl, 0, ns, 0);
+	metric_node* mnode = metric_upsert_ts(tree, labels_list, type, value, expiretree, ttl, 0, ns, 0, sample_ts_ms, sample_ts_set);
 
 	if (mnode && carg && carg->mm && !strstr(name, "_quantile") && !strstr(name, "_le") && !strstr(name, "_bucket"))
 	{

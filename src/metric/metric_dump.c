@@ -1,4 +1,5 @@
 #include "common/selector.h"
+#include "common/numeric.h"
 #include "parsers/multiparser.h"
 #include "events/fs_read.h"
 #include "metric/metric_dump.h"
@@ -8,9 +9,12 @@
 #include "common/logs.h"
 #include "main.h"
 #include <ctype.h>
+#include <math.h>
 #include <pthread.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 struct metric_dump_selector {
 	labels_t *labels;
@@ -403,12 +407,36 @@ static void metric_dump_node(metric_node *x, const char *ns_name, string *out, m
 			json_object_set_new_nocheck(row, "expire", json_integer(x->expire_node->key));
 			json_object_set_new_nocheck(row, "labels", metric_dump_labels(x->labels));
 
+			char exact[METRIC_NUMBER_MAX_TEXT];
 			if (x->type == DATATYPE_INT)
-				json_object_set_new_nocheck(row, "value", json_integer(x->i));
+			{
+				json_object_set_new_nocheck(row, "value", json_integer((json_int_t)x->i));
+				metric_int_format(exact, sizeof(exact), x->i);
+			}
 			else if (x->type == DATATYPE_UINT)
-				json_object_set_new_nocheck(row, "value", json_integer((json_int_t)x->u));
+			{
+				/* Legacy integer field cannot represent values above INT64_MAX. */
+				if (x->u <= (uint64_t)INT64_MAX)
+					json_object_set_new_nocheck(row, "value", json_integer((json_int_t)x->u));
+				else
+					json_object_set_new_nocheck(row, "value", json_null());
+				metric_uint_format(exact, sizeof(exact), x->u);
+			}
 			else if (x->type == DATATYPE_DOUBLE)
-				json_object_set_new_nocheck(row, "value", json_real(x->d));
+			{
+				/* Jansson cannot store NaN/Inf; exact text carries them. */
+				if (isfinite(x->d))
+					json_object_set_new_nocheck(row, "value", json_real(x->d));
+				else
+					json_object_set_new_nocheck(row, "value", json_null());
+				metric_double_format(exact, sizeof(exact), x->d);
+			}
+			else
+				*exact = 0;
+
+			json_object_set_new_nocheck(row, "value_exact", json_string(exact));
+			json_object_set_new_nocheck(row, "sample_ts", json_integer((json_int_t)x->sample_ts_ms));
+			json_object_set_new_nocheck(row, "sample_ts_set", json_integer(x->sample_ts_set ? 1 : 0));
 
 			char *line = json_dumps(row, JSON_COMPACT);
 			if (line)
@@ -424,6 +452,37 @@ static void metric_dump_node(metric_node *x, const char *ns_name, string *out, m
 	metric_dump_node(x->child[RIGHT], ns_name, out, filter);
 }
 
+typedef struct metric_dump_family_ctx
+{
+	string *out;
+	const char *ns_name;
+} metric_dump_family_ctx;
+
+static void metric_dump_family_row(void *funcarg, void *arg)
+{
+	metric_dump_family_ctx *ctx = funcarg;
+	metric_family_metadata *meta = arg;
+	if (!ctx || !ctx->out || !meta || !meta->key)
+		return;
+
+	json_t *row = json_object();
+	json_object_set_new_nocheck(row, "_family", json_integer(1));
+	json_object_set_new_nocheck(row, "namespace", json_string(ctx->ns_name ? ctx->ns_name : "default"));
+	json_object_set_new_nocheck(row, "name", json_string(meta->key));
+	json_object_set_new_nocheck(row, "type", json_integer(meta->type));
+	if (meta->help)
+		json_object_set_new_nocheck(row, "help", json_string(meta->help));
+
+	char *line = json_dumps(row, JSON_COMPACT);
+	if (line)
+	{
+		string_cat(ctx->out, line, strlen(line));
+		string_cat(ctx->out, "\n", 1);
+		free(line);
+	}
+	json_decref(row);
+}
+
 static void metric_dump_namespace(void *funcarg, void *arg)
 {
 	string *out = funcarg;
@@ -435,8 +494,39 @@ static void metric_dump_namespace(void *funcarg, void *arg)
 	pthread_rwlock_rdlock(ns->metrictree->rwlock);
 	if (ns->metrictree->root)
 		metric_dump_node(ns->metrictree->root, ns->key, out, filter);
+	/* Family type/HELP metadata is restored after the series so the
+	   namespace already exists (or is created on demand by the restorer). */
+	if (ns->metric_families)
+	{
+		metric_dump_family_ctx fctx = { out, ns->key };
+		alligator_ht_foreach_arg(ns->metric_families, metric_dump_family_row, &fctx);
+	}
 	pthread_rwlock_unlock(ns->metrictree->rwlock);
 	metric_dump_filter_free(filter);
+}
+
+typedef struct metric_dump_rename_ctx
+{
+	char *tmp_path;
+	char *dst_path;
+	string *body; /* struct only: fs_write_exit frees body->s */
+} metric_dump_rename_ctx;
+
+static void metric_dump_rename_cb(void *arg)
+{
+	metric_dump_rename_ctx *ctx = arg;
+	if (!ctx)
+		return;
+	if (rename(ctx->tmp_path, ctx->dst_path) != 0)
+	{
+		glog(L_ERROR, "persistence: rename %s -> %s failed\n", ctx->tmp_path, ctx->dst_path);
+		unlink(ctx->tmp_path);
+	}
+	free(ctx->tmp_path);
+	free(ctx->dst_path);
+	/* write_to_file/fs_write_exit already freed body->s. */
+	free(ctx->body);
+	free(ctx);
 }
 
 void metric_dump(int exit_sig)
@@ -446,23 +536,63 @@ void metric_dump(int exit_sig)
 		return;
 
 	string *body = string_init(10000000);
+	const char version_header[] = "{\"_meta\":\"alligator_persistence\",\"version\":2}\n";
+	string_cat(body, (char *)version_header, sizeof(version_header) - 1);
 	alligator_ht_foreach_arg(ac->_namespace, metric_dump_namespace, body);
-	char dirtowrite[255];
-	snprintf(dirtowrite, 255, "%s/metric_dump", ac->persistence_dir);
+	size_t path_len = strlen(ac->persistence_dir) + sizeof("/metric_dump.tmp") + 1;
+	char *dirtowrite = malloc(path_len);
+	char *tmppath = malloc(path_len);
+	if (!dirtowrite || !tmppath)
+	{
+		free(dirtowrite);
+		free(tmppath);
+		string_free(body);
+		return;
+	}
+	snprintf(dirtowrite, path_len, "%s/metric_dump", ac->persistence_dir);
+	snprintf(tmppath, path_len, "%s.tmp", dirtowrite);
+
 	if (exit_sig >= 0)
 	{
-		FILE *fd = fopen(dirtowrite, "w");
+		/* Atomic replace: write a sibling temp file, then rename. */
+		FILE *fd = fopen(tmppath, "w");
 		if (!fd)
 		{
+			free(dirtowrite);
+			free(tmppath);
 			string_free(body);
 			return;
 		}
-		fwrite(body->s, body->l, 1, fd);
-		fclose(fd);
+		int write_failed = fwrite(body->s, body->l, 1, fd) != 1 && body->l != 0;
+		if (!write_failed)
+			write_failed = fflush(fd) != 0;
+		if (!write_failed)
+			write_failed = fsync(fileno(fd)) != 0;
+		int close_failed = fclose(fd) != 0;
+		if (write_failed || close_failed || rename(tmppath, dirtowrite) != 0)
+		{
+			glog(L_ERROR, "persistence: atomic write to %s failed\n", dirtowrite);
+			unlink(tmppath);
+		}
+		free(dirtowrite);
+		free(tmppath);
 		string_free(body);
 	}
 	else
-		write_to_file(dirtowrite, body->s, body->l, free, body);
+	{
+		metric_dump_rename_ctx *ctx = calloc(1, sizeof(*ctx));
+		if (!ctx)
+		{
+			free(dirtowrite);
+			free(tmppath);
+			string_free(body);
+			return;
+		}
+		ctx->tmp_path = tmppath;
+		ctx->dst_path = dirtowrite;
+		ctx->body = body;
+		write_to_file(ctx->tmp_path, body->s, body->l, metric_dump_rename_cb, ctx);
+	}
 }
 
 static alligator_ht* metric_restore_labels(json_t *labels)
@@ -482,10 +612,35 @@ static alligator_ht* metric_restore_labels(json_t *labels)
 	return hash;
 }
 
+static void metric_restore_family_row(json_t *row)
+{
+	json_t *jns = json_object_get(row, "namespace");
+	json_t *jname = json_object_get(row, "name");
+	json_t *jtype = json_object_get(row, "type");
+	json_t *jhelp = json_object_get(row, "help");
+
+	if (!json_is_string(jname) || !json_is_integer(jtype))
+		return;
+
+	const char *ns_name = json_is_string(jns) ? json_string_value(jns) : "default";
+	/* Families may be dumped for a namespace with no surviving series. */
+	insert_namespace((char *)ns_name, 0, UINT64_MAX);
+	namespace_metric_family_set((char *)ns_name, NULL, json_string_value(jname),
+		(uint8_t)json_integer_value(jtype),
+		json_is_string(jhelp) ? json_string_value(jhelp) : NULL);
+}
+
 static void metric_restore_row(json_t *row)
 {
 	if (!row || !json_is_object(row))
 		return;
+
+	json_t *jfam = json_object_get(row, "_family");
+	if (json_is_integer(jfam) && json_integer_value(jfam) == 1)
+	{
+		metric_restore_family_row(row);
+		return;
+	}
 
 	json_t *jns = json_object_get(row, "namespace");
 	json_t *jname = json_object_get(row, "name");
@@ -506,27 +661,91 @@ static void metric_restore_row(json_t *row)
 
 	int8_t type = (int8_t)json_integer_value(jtype);
 	json_t *labels_obj = json_object_get(row, "labels");
+	json_t *jts = json_object_get(row, "sample_ts");
+	json_t *jtsset = json_object_get(row, "sample_ts_set");
+	int64_t sample_ts_ms = json_is_integer(jts) ? json_integer_value(jts) : 0;
+	uint8_t sample_ts_set = (json_is_integer(jtsset) && json_integer_value(jtsset)) ? 1 : 0;
+	const char *metric_name = json_string_value(jname);
 
-	if (type == DATATYPE_INT || type == DATATYPE_UINT || type == DATATYPE_DOUBLE)
-	{
-		alligator_ht *labels = metric_restore_labels(labels_obj);
-		json_t *jvalue = json_object_get(row, "value");
-		if (!jvalue)
-			return;
-
-		if (type == DATATYPE_INT) {
-			int64_t v = json_integer_value(jvalue);
-			metric_add((char*)json_string_value(jname), labels, &v, type, &carg);
-		}
-		else if (type == DATATYPE_UINT) {
-			uint64_t v = (uint64_t)json_integer_value(jvalue);
-			metric_add((char*)json_string_value(jname), labels, &v, type, &carg);
-		}
-		else if (type == DATATYPE_DOUBLE) {
-			double v = json_number_value(jvalue);
-			metric_add((char*)json_string_value(jname), labels, &v, type, &carg);
-		}
+	if (type != DATATYPE_INT && type != DATATYPE_UINT && type != DATATYPE_DOUBLE)
 		return;
+
+	alligator_ht *labels = metric_restore_labels(labels_obj);
+	json_t *jexact = json_object_get(row, "value_exact");
+	if (json_is_string(jexact))
+	{
+		metric_number mn;
+		if (!metric_number_parse_cstr(json_string_value(jexact), &mn))
+		{
+			glog(L_ERROR, "persistence: invalid exact value '%s' for '%s'\n",
+				json_string_value(jexact), metric_name);
+			labels_hash_free(labels);
+			return;
+		}
+		/* Restore with the declared datatype so a DOUBLE that formats as "2"
+		   does not come back as INT after a restart. Fall back to the exact
+		   token's natural type only when the declared type cannot represent
+		   it (e.g. an out-of-range legacy value). */
+		if (type == DATATYPE_INT)
+		{
+			int ok = 0;
+			int64_t v = metric_number_to_int64(&mn, &ok);
+			if (ok)
+			{
+				metric_add_ttl_ts((char *)metric_name, labels, &v, DATATYPE_INT, &carg,
+					NULL, -1, sample_ts_ms, sample_ts_set);
+				return;
+			}
+		}
+		else if (type == DATATYPE_UINT)
+		{
+			int ok = 0;
+			uint64_t v = metric_number_to_uint64(&mn, &ok);
+			if (ok)
+			{
+				metric_add_ttl_ts((char *)metric_name, labels, &v, DATATYPE_UINT, &carg,
+					NULL, -1, sample_ts_ms, sample_ts_set);
+				return;
+			}
+		}
+		else
+		{
+			double v = metric_number_to_double(&mn);
+			metric_add_ttl_ts((char *)metric_name, labels, &v, DATATYPE_DOUBLE, &carg,
+				NULL, -1, sample_ts_ms, sample_ts_set);
+			return;
+		}
+		int8_t datatype = metric_number_datatype(&mn);
+		void *value_ptr = datatype == DATATYPE_INT ? (void *)&mn.i
+		                : datatype == DATATYPE_UINT ? (void *)&mn.u
+		                : (void *)&mn.d;
+		metric_add_ttl_ts((char *)metric_name, labels, value_ptr, datatype, &carg,
+			NULL, -1, sample_ts_ms, sample_ts_set);
+		return;
+	}
+
+	/* Legacy rows: value is a JSON number of the declared type. */
+	json_t *jvalue = json_object_get(row, "value");
+	if (!jvalue)
+	{
+		labels_hash_free(labels);
+		return;
+	}
+
+	if (type == DATATYPE_INT)
+	{
+		int64_t v = json_integer_value(jvalue);
+		metric_add_ttl_ts((char *)metric_name, labels, &v, type, &carg, NULL, -1, sample_ts_ms, sample_ts_set);
+	}
+	else if (type == DATATYPE_UINT)
+	{
+		uint64_t v = (uint64_t)json_integer_value(jvalue);
+		metric_add_ttl_ts((char *)metric_name, labels, &v, type, &carg, NULL, -1, sample_ts_ms, sample_ts_set);
+	}
+	else
+	{
+		double v = json_number_value(jvalue);
+		metric_add_ttl_ts((char *)metric_name, labels, &v, type, &carg, NULL, -1, sample_ts_ms, sample_ts_set);
 	}
 }
 

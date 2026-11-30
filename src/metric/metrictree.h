@@ -102,6 +102,10 @@ typedef struct metric_node
 	};
 	int16_t list_len;
 	int8_t type;
+	/* Optional Prometheus/OpenMetrics sample timestamp (ms since epoch).
+	   Independently of expire_node->key, which is the ingestion/expiry time. */
+	int64_t sample_ts_ms;
+	uint8_t sample_ts_set;
 	percentile_buffer *percentile_buf;
 
 	int8_t enabled;
@@ -200,8 +204,18 @@ int metric_delete_locked (metric_tree *tree, labels_t *labels, struct expire_tre
    cap are refused (labels freed, NULL returned) unless bypass_max_series is set
    (internal flush only — never based on metric name). */
 metric_node *metric_upsert(metric_tree *tree, labels_t *labels, int8_t type, void *value, struct expire_tree *expiretree, int64_t ttl, int add, struct namespace_struct *ns, int bypass_max_series);
+/* Same as metric_upsert but carries an optional sample timestamp. A sample
+   older than the stored one is rejected (mnode=NULL). */
+metric_node *metric_upsert_ts(metric_tree *tree, labels_t *labels, int8_t type, void *value, struct expire_tree *expiretree, int64_t ttl, int add, struct namespace_struct *ns, int bypass_max_series, int64_t sample_ts_ms, uint8_t sample_ts_set);
 metric_node* metric_find(metric_tree *tree, labels_t* labels);
-int64_t metric_get_double(void *value, int8_t type);
+int64_t metric_get_int(void *value, int8_t type);
+double metric_get_double(void *value, int8_t type);
+
+/* Timestamp-aware value updates (used by ingestion and persistence).
+   Return 1 when the value was applied, 0 when an out-of-order sample was
+   rejected (the stored value and timestamp are left untouched). */
+int metric_gset_ts(metric_node *mnode, int8_t type, void *value, struct expire_tree *expiretree, int64_t ttl, int64_t sample_ts_ms, uint8_t sample_ts_set);
+int metric_set_ts(metric_node *mnode, int8_t type, void *value, struct expire_tree *expiretree, int64_t ttl, int64_t sample_ts_ms, uint8_t sample_ts_set);
 void metrictree_get(metric_node *x, labels_t* labels, string *str);
 void labels_gen_string(labels_t *labels, int l, string *str, metric_node *x);
 void labels_free(labels_t *labels, metric_tree *metrictree);

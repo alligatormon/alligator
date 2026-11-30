@@ -70,6 +70,24 @@ int prometheus_metric_name_normalizer(char *str, size_t sz)
 	return 1;
 }
 
+int prometheus_metric_name_valid(const char *str, size_t sz)
+{
+	size_t i;
+
+	if (!str || !sz)
+		return 0;
+	if (!(isalpha((unsigned char)str[0]) || str[0] == '_' || str[0] == ':'))
+		return 0;
+	for (i = 1; i < sz; i++)
+	{
+		unsigned char c = (unsigned char)str[i];
+		if (isalpha(c) || isdigit(c) || c == '_' || c == ':')
+			continue;
+		return 0;
+	}
+	return 1;
+}
+
 int metric_name_normalizer(char *str, size_t sz)
 {
 	int64_t i;

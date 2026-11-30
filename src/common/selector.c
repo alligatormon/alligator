@@ -12,6 +12,7 @@
 #include <errno.h>
 
 #include "common/validator.h"
+#include "common/numeric.h"
 //#include "platform/platform.h"
 #include "main.h"
 #include "metric/namespace.h"
@@ -504,50 +505,26 @@ void string_merge(string *str, string *src)
 
 void string_uint(string *str, uint64_t u)
 {
-	size_t str_len = str->l;
-	if(str_len+20 >= str->m)
-		string_new_size(str, 20);
-
-	char num[20];
-	snprintf(num, 20, "%"u64, u);
-
-	size_t len = strlen(num);
-	size_t free_space = str->m > str_len ? str->m - str_len - 1 : 0;
-	size_t copy_size = len < free_space ? len : free_space;
-	strlcpy(str->s+str_len, num, copy_size+1);
-	str->l += copy_size;
+	/* UINT64_MAX needs 20 digits plus the NUL terminator. Use a buffer that
+	   fits every value and the shared formatter so this cannot truncate. */
+	char num[32];
+	size_t len = metric_uint_format(num, sizeof(num), u);
+	string_cat(str, num, len);
 }
 
 void string_int(string *str, int64_t i)
 {
-	size_t str_len = str->l;
-	if(str_len+20 >= str->m)
-		string_new_size(str, 20);
-
-	char num[20];
-	snprintf(num, 20, "%"d64, i);
-
-	size_t len = strlen(num);
-	size_t free_space = str->m > str_len ? str->m - str_len - 1 : 0;
-	size_t copy_size = len < free_space ? len : free_space;
-	strlcpy(str->s+str_len, num, copy_size+1);
-	str->l += copy_size;
+	/* INT64_MIN is "-9223372036854775808" (20 chars) plus the NUL. */
+	char num[32];
+	size_t len = metric_int_format(num, sizeof(num), i);
+	string_cat(str, num, len);
 }
 
 void string_double(string *str, double d)
 {
-	size_t str_len = str->l;
-	if(str_len+20 >= str->m)
-		string_new_size(str, 20);
-
-	char num[20];
-	snprintf(num, 20, "%lf", d);
-
-	size_t len = strlen(num);
-	size_t free_space = str->m > str_len ? str->m - str_len - 1 : 0;
-	size_t copy_size = len < free_space ? len : free_space;
-	strlcpy(str->s+str_len, num, copy_size+1);
-	str->l += copy_size;
+	char num[METRIC_NUMBER_MAX_TEXT];
+	size_t len = metric_double_format(num, sizeof(num), d);
+	string_cat(str, num, len);
 }
 
 void string_number(string *str, void* value, int8_t type)
@@ -558,6 +535,37 @@ void string_number(string *str, void* value, int8_t type)
 		string_uint(str, *(uint64_t*)value);
 	else if (type == DATATYPE_DOUBLE)
 		string_double(str, *(double*)value);
+}
+
+void string_cat_label_value(string *str, const char *value, size_t len)
+{
+	size_t i;
+	size_t run = 0;
+
+	if (!str || !value)
+		return;
+
+	for (i = 0; i < len; i++)
+	{
+		const char *esc = NULL;
+		size_t esclen = 0;
+		switch (value[i])
+		{
+		case '\\': esc = "\\\\"; esclen = 2; break;
+		case '"': esc = "\\\""; esclen = 2; break;
+		case '\n':
+		case '\r': esc = "\\n"; esclen = 2; break;
+		default: break;
+		}
+		if (!esc)
+			continue;
+		if (i > run)
+			string_cat(str, (char *)value + run, i - run);
+		string_cat(str, (char *)esc, esclen);
+		run = i + 1;
+	}
+	if (len > run)
+		string_cat(str, (char *)value + run, len - run);
 }
 
 string* string_init_alloc(char *str, size_t max)

@@ -400,6 +400,7 @@ gld_done:
 #include "system.h"
 #include "bpf.h"
 #include "config.h"
+#include "numeric_test.h"
 #include "ht.h"
 #include "maglev.h"
 #include "dns.h"
@@ -4741,6 +4742,13 @@ static void run_parser_suites(char **argv)
     api_test_parser_mongodb_push_and_data();
     api_test_openmetrics_help_type_ordering();
     api_test_openmetrics_type_suffix_and_normalization();
+    api_test_prometheus_invalid_names_not_merged();
+    api_test_numeric_integer_parsing();
+    api_test_numeric_format_roundtrip();
+    api_test_numeric_string_and_timestamp_format();
+    api_test_numeric_sample_timestamp_semantics();
+    api_test_numeric_locale_independent();
+    api_test_persistence_exact_and_restore();
     api_test_openmetrics_histogram_type_on_components();
     api_test_openmetrics_metadata_overwrite();
     api_test_multicollector_mixed_formats();

@@ -197,7 +197,7 @@ static uint8_t dynatrace_ingest_parse_line(char *line, size_t len, context_arg *
 
 	metric_name_normalizer(metric_name, key_len);
 
-	if (cluster_pass(carg, metric_name, lbl, &value, DATATYPE_DOUBLE, METRIC_TYPE_UNTYPED))
+	if (cluster_pass(carg, metric_name, lbl, &value, DATATYPE_DOUBLE, METRIC_TYPE_UNTYPED, 0, 0))
 	{
 		labels_hash_free(lbl);
 		return 1;

@@ -7,6 +7,7 @@
 #include <time.h>
 #include <jansson.h>
 #include "common/selector.h"
+#include "common/numeric.h"
 #include "metric/namespace.h"
 #include "metric/labels.h"
 #include "events/context_arg.h"
@@ -40,9 +41,15 @@ static void otlp_sanitize_attr_key(char *k, size_t len)
 	}
 }
 
-static int otlp_ingest_value_labels(char *metric_name, double value, alligator_ht *resource_lbl, alligator_ht *dp_lbl, context_arg *carg, uint8_t metric_type)
+static int otlp_json_nanos(json_t *j, uint64_t *out);
+
+static int otlp_ingest_value_labels(char *metric_name, metric_number *value, alligator_ht *resource_lbl, alligator_ht *dp_lbl, context_arg *carg, uint8_t metric_type, int64_t sample_ts_ms, uint8_t sample_ts_set)
 {
 	alligator_ht *lbl = NULL;
+	int8_t datatype = metric_number_datatype(value);
+	void *value_ptr = datatype == DATATYPE_INT ? (void *)&value->i
+	                : datatype == DATATYPE_UINT ? (void *)&value->u
+	                : (void *)&value->d;
 
 	if (resource_lbl)
 		lbl = labels_dup(resource_lbl);
@@ -54,7 +61,7 @@ static int otlp_ingest_value_labels(char *metric_name, double value, alligator_h
 			lbl = labels_dup(dp_lbl);
 	}
 
-	if (cluster_pass(carg, metric_name, lbl, &value, DATATYPE_DOUBLE, METRIC_TYPE_UNTYPED))
+	if (cluster_pass(carg, metric_name, lbl, value_ptr, datatype, METRIC_TYPE_UNTYPED, sample_ts_ms, sample_ts_set))
 	{
 		labels_hash_free(lbl);
 		return 1;
@@ -62,7 +69,7 @@ static int otlp_ingest_value_labels(char *metric_name, double value, alligator_h
 	if (metric_type == METRIC_TYPE_UNTYPED)
 		metric_type = METRIC_TYPE_GAUGE;
 	namespace_metric_family_set(NULL, carg, metric_name, metric_type, "OTLP exported metric value.");
-	metric_add(metric_name, lbl, &value, DATATYPE_DOUBLE, carg);
+	metric_add_ttl_ts(metric_name, lbl, value_ptr, datatype, carg, NULL, -1, sample_ts_ms, sample_ts_set);
 	return 1;
 }
 
@@ -194,24 +201,61 @@ static int otlp_json_scalar_to_double(json_t *j, double *out)
 	return 0;
 }
 
-static int otlp_number_datapoint_value(json_t *dp, double *out)
+/* Integer-valued OTLP fields must not go through double: asInt is an int64
+   and quoted 64-bit values may exceed 2^53. */
+static int otlp_json_scalar_to_number(json_t *j, metric_number *out)
+{
+	out->kind = METRIC_NUMBER_INVALID;
+	if (!j)
+		return 0;
+	if (json_is_real(j))
+	{
+		out->kind = METRIC_NUMBER_DOUBLE;
+		out->d = json_real_value(j);
+		return 1;
+	}
+	if (json_is_integer(j))
+	{
+		out->kind = METRIC_NUMBER_INT;
+		out->i = (int64_t)json_integer_value(j);
+		return 1;
+	}
+	if (json_is_string(j))
+	{
+		const char *s = json_string_value(j);
+		return s && metric_number_parse_cstr(s, out);
+	}
+	return 0;
+}
+
+static int otlp_number_datapoint_value(json_t *dp, metric_number *out)
 {
 	json_t *j;
 
-	if (!dp || !json_is_object(dp))
+	if (!dp || !json_is_object(dp) || !out)
 		return 0;
+	out->kind = METRIC_NUMBER_INVALID;
+
 	j = json_object_get(dp, "asDouble");
-	if (j && otlp_json_scalar_to_double(j, out))
-		return 1;
+	if (!j)
+		j = json_object_get(dp, "doubleValue");
+	if (j)
+	{
+		double d;
+		if (otlp_json_scalar_to_double(j, &d))
+		{
+			out->kind = METRIC_NUMBER_DOUBLE;
+			out->d = d;
+			return 1;
+		}
+	}
+
 	j = json_object_get(dp, "asInt");
-	if (j && otlp_json_scalar_to_double(j, out))
-		return 1;
-	j = json_object_get(dp, "doubleValue");
-	if (j && otlp_json_scalar_to_double(j, out))
-		return 1;
-	j = json_object_get(dp, "intValue");
-	if (j && otlp_json_scalar_to_double(j, out))
-		return 1;
+	if (!j)
+		j = json_object_get(dp, "intValue");
+	if (j && otlp_json_scalar_to_number(j, out))
+		return out->kind != METRIC_NUMBER_INVALID;
+
 	return 0;
 }
 
@@ -219,16 +263,25 @@ static uint8_t otlp_ingest_one_datapoint(char *metric_name, json_t *dp, alligato
 {
 	alligator_ht *dp_lbl = NULL;
 	json_t *dp_attrs;
-	double value;
+	metric_number value;
+	int64_t sample_ts_ms = 0;
+	uint8_t sample_ts_set = 0;
+	uint64_t nanos = 0;
 
 	if (!otlp_number_datapoint_value(dp, &value))
 		return 0;
+
+	if (otlp_json_nanos(json_object_get(dp, "timeUnixNano"), &nanos) && nanos)
+	{
+		sample_ts_ms = (int64_t)(nanos / 1000000ULL);
+		sample_ts_set = 1;
+	}
 
 	dp_attrs = json_object_get(dp, "attributes");
 	if (dp_attrs && json_is_array(dp_attrs) && json_array_size(dp_attrs) > 0)
 		dp_lbl = otlp_kv_array_to_labels(dp_attrs, carg);
 
-	otlp_ingest_value_labels(metric_name, value, resource_lbl, dp_lbl, carg, metric_type);
+	otlp_ingest_value_labels(metric_name, &value, resource_lbl, dp_lbl, carg, metric_type, sample_ts_ms, sample_ts_set);
 	labels_hash_free(dp_lbl);
 	return 1;
 }
@@ -509,13 +562,17 @@ static size_t otlp_pb_count_number_datapoints(const uint8_t *p, size_t len)
 	return count;
 }
 
-static int otlp_pb_parse_number_datapoint(const uint8_t *p, size_t len, context_arg *carg, alligator_ht **dp_lbl, double *value)
+static int otlp_pb_parse_number_datapoint(const uint8_t *p, size_t len, context_arg *carg, alligator_ht **dp_lbl, metric_number *value, int64_t *sample_ts_ms, uint8_t *sample_ts_set)
 {
 	const uint8_t *cur = p;
 	const uint8_t *end = p + len;
 	alligator_ht *lbl = alligator_ht_init(NULL);
 	size_t added = 0;
 	int have_value = 0;
+
+	value->kind = METRIC_NUMBER_INVALID;
+	*sample_ts_ms = 0;
+	*sample_ts_set = 0;
 
 	while (cur < end)
 	{
@@ -537,12 +594,24 @@ static int otlp_pb_parse_number_datapoint(const uint8_t *p, size_t len, context_
 				added++;
 			continue;
 		}
+		if (tag == 3 && wire == 1)
+		{
+			uint64_t nanos = 0;
+			if (!otlp_pb_read_fixed64(&cur, end, &nanos))
+				break;
+			*sample_ts_ms = (int64_t)(nanos / 1000000ULL);
+			*sample_ts_set = nanos ? 1 : 0;
+			continue;
+		}
 		if (tag == 4 && wire == 1)
 		{
 			uint64_t u;
+			double d;
 			if (!otlp_pb_read_fixed64(&cur, end, &u))
 				break;
-			memcpy(value, &u, sizeof(*value));
+			memcpy(&d, &u, sizeof(d));
+			value->kind = METRIC_NUMBER_DOUBLE;
+			value->d = d;
 			have_value = 1;
 			continue;
 		}
@@ -553,7 +622,8 @@ static int otlp_pb_parse_number_datapoint(const uint8_t *p, size_t len, context_
 			if (!otlp_pb_read_fixed64(&cur, end, &u))
 				break;
 			memcpy(&iv, &u, sizeof(iv));
-			*value = (double)iv;
+			value->kind = METRIC_NUMBER_INT;
+			value->i = iv;
 			have_value = 1;
 			continue;
 		}
@@ -629,7 +699,9 @@ static void otlp_pb_parse_number_data(const uint8_t *p, size_t len, const char *
 		if (tag == 1 && wire == 2)
 		{
 			alligator_ht *dp_lbl = NULL;
-			double value;
+			metric_number value;
+			int64_t sample_ts_ms = 0;
+			uint8_t sample_ts_set = 0;
 			if (!otlp_pb_read_len(&cur, end, &s, &sl))
 				break;
 			if (!metric_ok)
@@ -637,12 +709,12 @@ static void otlp_pb_parse_number_data(const uint8_t *p, size_t len, const char *
 				(*bad)++;
 				continue;
 			}
-			if (!otlp_pb_parse_number_datapoint(s, sl, carg, &dp_lbl, &value))
+			if (!otlp_pb_parse_number_datapoint(s, sl, carg, &dp_lbl, &value, &sample_ts_ms, &sample_ts_set))
 			{
 				(*bad)++;
 				continue;
 			}
-			otlp_ingest_value_labels((char *)metric_name, value, resource_lbl, dp_lbl, carg, metric_type);
+			otlp_ingest_value_labels((char *)metric_name, &value, resource_lbl, dp_lbl, carg, metric_type, sample_ts_ms, sample_ts_set);
 			labels_hash_free(dp_lbl);
 			(*ok)++;
 			carg->push_accepted_lines++;
@@ -1075,7 +1147,9 @@ void otlp_protobuf_serialize(metric_node *x, serializer_context *sc, alligator_h
 		}
 	}
 
-	time_unix_nano = otlp_safe_unix_nano_now();
+	time_unix_nano = x->sample_ts_set
+		? (uint64_t)x->sample_ts_ms * 1000000ULL
+		: otlp_safe_unix_nano_now();
 	otlp_pbw_field_fixed64(dp, 3, time_unix_nano);
 
 	otlp_pbw_field_fixed64(dp, value_field, value_raw);

@@ -6,6 +6,7 @@
 #include "metric/labels.h"
 #include "common/logs.h"
 #include "metric/metric_types.h"
+#include "common/numeric.h"
 #include "cluster/get.h"
 #include "cluster/type.h"
 #include <inttypes.h>
@@ -38,7 +39,7 @@ void alligator_labels_serialize_to_replication(void *funcarg, void *arg)
 	}
 }
 
-uint8_t cluster_pass(context_arg *carg, char *name, alligator_ht *lbl, void* value, int8_t type, uint64_t dt_type)
+uint8_t cluster_pass(context_arg *carg, char *name, alligator_ht *lbl, void* value, int8_t type, uint64_t dt_type, int64_t sample_ts_ms, uint8_t sample_ts_set)
 {
 	if (!carg)
 		return 0;
@@ -123,11 +124,29 @@ uint8_t cluster_pass(context_arg *carg, char *name, alligator_ht *lbl, void* val
 
 			alligator_ht *hash = labels_dup(lbl);
 			if (dt_type == METRIC_TYPE_COUNTER || dt_type == METRIC_TYPE_HISTOGRAM)
-				metric_update(name, hash, value, DATATYPE_DOUBLE, carg);
+				metric_update_ts(name, hash, value, type, carg, sample_ts_ms, sample_ts_set);
 			else
-				metric_add(name, hash, value, DATATYPE_DOUBLE, carg);
-			double dvalue = *(double*)value;
-			carglog(carg, L_DEBUG, "\t\tcluster_pass metric add %s:%lf:%d to namespace '%s'\n", name, dvalue, type, carg->namespace);
+				metric_add_ttl_ts(name, hash, value, type, carg, NULL, -1, sample_ts_ms, sample_ts_set);
+
+			metric_number mn;
+			if (type == DATATYPE_INT)
+			{
+				mn.kind = METRIC_NUMBER_INT;
+				mn.i = *(int64_t *)value;
+			}
+			else if (type == DATATYPE_UINT)
+			{
+				mn.kind = METRIC_NUMBER_UINT;
+				mn.u = *(uint64_t *)value;
+			}
+			else
+			{
+				mn.kind = METRIC_NUMBER_DOUBLE;
+				mn.d = *(double *)value;
+			}
+			char value_buf[METRIC_NUMBER_MAX_TEXT];
+			metric_number_format(value_buf, sizeof(value_buf), &mn);
+			carglog(carg, L_DEBUG, "\t\tcluster_pass metric add %s:%s:%d to namespace '%s'\n", name, value_buf, type, carg->namespace);
 			carg->namespace = NULL;
 		}
 		else {
@@ -138,6 +157,18 @@ uint8_t cluster_pass(context_arg *carg, char *name, alligator_ht *lbl, void* val
 			string_number(oplog, value, type);
 			string_cat(oplog, "\t", 1);
 			string_number(oplog, &dt_type, DATATYPE_UINT);
+			/* Optional trailing sample timestamp fields. Older readers stop
+			   after dt_type and therefore safely ignore them. */
+			string_cat(oplog, "\t", 1);
+			uint64_t ts_set = sample_ts_set ? 1 : 0;
+			string_number(oplog, &ts_set, DATATYPE_UINT);
+			string_cat(oplog, "\t", 1);
+			string_number(oplog, &sample_ts_ms, DATATYPE_INT);
+			/* Trailing datatype keeps DOUBLE 2.0 from arriving as INT on the
+			   peer. Older readers stop after dt_type and ignore all of this. */
+			string_cat(oplog, "\t", 1);
+			uint64_t wire_datatype = (uint64_t)(uint8_t)type;
+			string_number(oplog, &wire_datatype, DATATYPE_UINT);
 			string_cat(oplog, "\n", 1);
 			{
 				cluster_server_oplog *peer = &cn->servers[current_index];
