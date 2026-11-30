@@ -15,6 +15,9 @@
 #define KUBE_WATCH_TCP_TIMEOUT_MS ((KUBE_WATCH_TIMEOUT_SEC + 120) * 1000)
 
 typedef struct kubernetes_watch_state {
+	/* Owned copy of the options that built the watch path. The config layer
+	 * frees actx->data on every re-apply, so a borrowed pointer would dangle
+	 * as soon as the watch reconnects or a config reload disables watch. */
 	kubernetes_operator_opts *opts;
 	char *resource_version;
 	char *mesg;
@@ -91,7 +94,13 @@ static void kubernetes_watch_handle_event(json_t *event, context_arg *carg)
 {
 	const char *type = json_string_value(json_object_get(event, "type"));
 	json_t *object = json_object_get(event, "object");
-	kubernetes_operator_opts *opts = kube_watch ? kube_watch->opts : NULL;
+	/*
+	 * Prefer the current global options (a config re-apply replaces them).
+	 * The watch-owned copy is a safe fallback before the first data_func run.
+	 */
+	kubernetes_operator_opts *opts = kubernetes_operator_opts_current();
+	if (!opts && kube_watch)
+		opts = kube_watch->opts;
 
 	if (!type || !object)
 		return;
@@ -245,20 +254,29 @@ void kubernetes_watch_start(host_aggregator_info *hi, kubernetes_operator_opts *
 		kube_watch->pending = string_init(65536);
 	}
 
-	kube_watch->opts = opts;
+	/* Snapshot the options: the caller's block belongs to the config layer. */
+	kubernetes_operator_opts *fresh = kubernetes_operator_opts_clone(opts);
+	if (!fresh)
+		return;
+
+	kubernetes_operator_opts *stale = kube_watch->opts;
+	kube_watch->opts = fresh;
+	if (kube_watch->carg)
+		kube_watch->carg->data = fresh;
+	if (stale)
+		kubernetes_operator_opts_free(stale);
 
 	if (!kube_watch->env)
 		kube_watch->env = kubernetes_incluster_env(NULL);
 
 	if (kube_watch->carg)
 	{
-		kube_watch->carg->data = opts;
 		if (!kube_watch->carg->lock)
 			kubernetes_watch_connect(kube_watch->carg);
 		return;
 	}
 
-	context_arg *carg = context_arg_json_fill(NULL, hi, NULL, "kubernetes_watch", NULL, 0, opts, NULL, 0,
+	context_arg *carg = context_arg_json_fill(NULL, hi, NULL, "kubernetes_watch", NULL, 0, kube_watch->opts, NULL, 0,
 		ac->loop, kube_watch->env, 0, NULL, 0);
 	if (!carg)
 		return;

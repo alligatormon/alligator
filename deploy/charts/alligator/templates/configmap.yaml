@@ -18,7 +18,9 @@ data:
     {{- end }}
 
     entrypoint {
-      handler {{ .Values.config.entrypoint.handler }};
+      {{- with .Values.config.entrypoint.handler }}
+      handler {{ . }};
+      {{- end }}
       tcp {{ .Values.config.entrypoint.port }};
       {{- if .Values.config.entrypoint.api }}
       api on;
@@ -52,3 +54,53 @@ data:
       {{ . }};
       {{- end }}
     }
+
+    {{- if .Values.otlp.enabled }}
+    {{- $otlp := .Values.otlp }}
+    {{- $cert := $otlp.tls.certificate }}
+    {{- $key := $otlp.tls.key }}
+    {{- $ca := $otlp.tls.ca }}
+    {{- if $otlp.tls.secretName }}
+    {{- $cert = $cert | default (printf "%s/tls.crt" $otlp.tls.mountPath) }}
+    {{- $key = $key | default (printf "%s/tls.key" $otlp.tls.mountPath) }}
+    {{- end }}
+
+    scheduler {
+      name sched-otlp;
+      period {{ $otlp.period }};
+      datasource internal;
+      action to-otlp;
+      expr '{{ $otlp.filter }}';
+    }
+
+    action {
+      name to-otlp;
+      serializer {{ $otlp.serializer }};
+      expr {{ required "otlp.url is required when otlp.enabled=true" $otlp.url }};
+      {{- if $cert }}
+      tls_certificate {{ $cert }};
+      {{- end }}
+      {{- if $key }}
+      tls_key {{ $key }};
+      {{- end }}
+      {{- if $ca }}
+      tls_ca {{ $ca }};
+      {{- end }}
+      {{- if $otlp.tls.verify }}
+      tls_verify {{ $otlp.tls.verify }};
+      {{- end }}
+      {{- if $otlp.metricNamePrefix }}
+      metric_name_transform_pattern ^(.*)$;
+      metric_name_transform_replacement {{ $otlp.metricNamePrefix }}.$1;
+      {{- end }}
+      add_label deployment:{{ $otlp.deployment | default (include "alligator.fullname" .) }};
+      add_label namespace:{{ $otlp.namespace | default .Release.Namespace }};
+      {{- range $k, $v := $otlp.addLabels }}
+      add_label {{ $k }}:{{ $v }};
+      {{- end }}
+    }
+    {{- end }}
+
+    {{- range .Values.config.extra }}
+    {{ . }}
+    {{- end }}

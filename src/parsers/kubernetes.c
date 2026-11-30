@@ -138,7 +138,8 @@ void kubernetes_endpoint_handler(char *metrics, size_t size, context_arg *carg)
 string* kubernetes_ingress_mesg(host_aggregator_info *hi, void *arg, void *env, void *proxy_settings)
 {
 	alligator_ht *merged_env = kubernetes_incluster_env(env);
-	string *ret = string_init_add_auto(gen_http_query(0, hi->query, "/apis/networking.k8s.io/v1/ingresses",
+	/* A URL query is not part of the ingress API path; prepending it yields a 400. */
+	string *ret = string_init_add_auto(gen_http_query(0, NULL, "/apis/networking.k8s.io/v1/ingresses",
 		hi->host, "alligator", hi->auth, NULL, merged_env, proxy_settings, NULL));
 	if (merged_env && merged_env != env)
 	{

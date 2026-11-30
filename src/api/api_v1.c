@@ -1906,6 +1906,14 @@ void http_api_v1(string *response, http_reply_data* http_data, const char *confi
 
 						if (enkey)
 						{
+							/* mesg_func returns (string*)-1 when the aggregate must not be
+							 * (re)created at all — e.g. kubernetes_operator with an active
+							 * watch already streams pod events. Otherwise an empty carg
+							 * would be registered and reconnect every period, sending no
+							 * request. */
+							if (query == (string*)-1)
+								continue;
+
 							/* ldap_mesg returns NULL when cleartext password bind is refused.
 							 * Only block CREATE; DELETE must still remove the aggregator key. */
 							if (!strcmp(handler, "ldap") && actx->handler[j].mesg_func && !writemesg)

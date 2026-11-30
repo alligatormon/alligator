@@ -11,11 +11,27 @@
 
 static kubernetes_operator_opts *kubernetes_operator_global_opts;
 
+kubernetes_operator_opts *kubernetes_operator_opts_current(void)
+{
+	return kubernetes_operator_global_opts;
+}
+
 void *kubernetes_operator_data_func(host_aggregator_info *hi, void *arg, void *data)
 {
+	aggregate_context *actx = arg;
+	kubernetes_operator_opts *old = kubernetes_operator_global_opts;
 	kubernetes_operator_opts *opts = kubernetes_operator_opts_from_json(data, hi);
-	if (kubernetes_operator_global_opts)
-		kubernetes_operator_opts_free(kubernetes_operator_global_opts);
+
+	/*
+	 * api_v1.c frees actx->data before calling data_func, so `old` is already
+	 * released when it still aliases actx->data; freeing it here would be a
+	 * double free and corrupt the heap (which then corrupts NODE_NAME and the
+	 * API request path). The watch stream keeps its own copy of the options,
+	 * so it does not depend on this block either.
+	 */
+	if (old && (!actx || actx->data != (void *)old))
+		kubernetes_operator_opts_free(old);
+
 	kubernetes_operator_global_opts = opts;
 	if (opts && opts->watch)
 		kubernetes_watch_start(hi, opts);
@@ -34,9 +50,16 @@ void kubernetes_operator_handler(char *metrics, size_t size, context_arg *carg)
 		return;
 	}
 
-	kubernetes_operator_opts *opts = carg->data;
+	/*
+	 * carg->data is a borrowed pointer to actx->data, which the config layer
+	 * releases with a plain free() on every re-apply; a response that arrives
+	 * afterwards would read freed memory. The global pointer is always the
+	 * current options block (replaced under the same single-threaded loop), so
+	 * prefer it and fall back to carg->data only if it was never set.
+	 */
+	kubernetes_operator_opts *opts = kubernetes_operator_global_opts;
 	if (!opts)
-		opts = kubernetes_operator_global_opts;
+		opts = carg->data;
 
 	kubernetes_reconcile_begin();
 
@@ -56,7 +79,14 @@ void kubernetes_operator_handler(char *metrics, size_t size, context_arg *carg)
 
 string *kubernetes_operator_mesg(host_aggregator_info *hi, void *arg, void *env, void *proxy_settings)
 {
-	kubernetes_operator_opts *opts = arg;
+	/*
+	 * mesg_func receives the aggregate_context as `arg`; the parsed operator
+	 * options live in actx->data. Casting arg directly to kubernetes_operator_opts
+	 * reads unrelated struct bytes as node_local/node_name and produces a
+	 * malformed fieldSelector (API server 400).
+	 */
+	aggregate_context *actx = arg;
+	kubernetes_operator_opts *opts = actx ? (kubernetes_operator_opts *)actx->data : NULL;
 	if (!opts)
 		opts = kubernetes_operator_global_opts;
 	if (opts && opts->watch && kubernetes_watch_active())

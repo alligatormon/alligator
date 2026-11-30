@@ -64,8 +64,22 @@ static void kubernetes_operator_opts_parse_query(kubernetes_operator_opts *opts,
 		return;
 
 	char *copy = strdup(query);
+	if (!copy)
+		return;
+
+	/*
+	 * For HTTP(S) aggregates parse_url() stores the whole request target in
+	 * hi->query, for example "/?node_local=on&namespace=vk" or
+	 * "/api/v1/pods?namespace=vk". The options start after the '?'; a bare
+	 * query string without '?' is used as is.
+	 */
+	char *params = copy;
+	char *question = strchr(params, '?');
+	if (question)
+		params = question + 1;
+
 	char *saveptr = NULL;
-	for (char *token = strtok_r(copy, "&", &saveptr); token; token = strtok_r(NULL, "&", &saveptr))
+	for (char *token = strtok_r(params, "&", &saveptr); token; token = strtok_r(NULL, "&", &saveptr))
 	{
 		char *eq = strchr(token, '=');
 		if (!eq)
@@ -75,7 +89,10 @@ static void kubernetes_operator_opts_parse_query(kubernetes_operator_opts *opts,
 		char *value = eq + 1;
 
 		if (!strcmp(key, "node_local"))
+		{
 			opts->node_local = kubernetes_truthy(value);
+			opts->node_local_configured = 1;
+		}
 		else if (!strcmp(key, "watch"))
 		{
 			opts->watch = kubernetes_truthy(value);
@@ -94,12 +111,13 @@ kubernetes_operator_opts *kubernetes_operator_opts_from_json(json_t *aggregate, 
 	if (aggregate)
 	{
 		json_t *node_local = json_object_get(aggregate, "node_local");
-		if (node_local)
+		if (node_local && !json_is_null(node_local))
 		{
 			if (json_typeof(node_local) == JSON_STRING)
 				opts->node_local = kubernetes_truthy(json_string_value(node_local));
 			else
 				opts->node_local = json_is_true(node_local);
+			opts->node_local_configured = 1;
 		}
 
 		json_t *namespaces = json_object_get(aggregate, "namespaces");
@@ -153,11 +171,14 @@ kubernetes_operator_opts *kubernetes_operator_opts_from_json(json_t *aggregate, 
 	if (!opts->node_name || !opts->node_name[0])
 		opts->node_name = getenv("ALLIGATOR_NODE_NAME");
 
-	if (opts->node_local || (opts->node_name && opts->node_name[0]))
-	{
-		if (opts->node_name && opts->node_name[0])
-			opts->node_local = 1;
-	}
+	/*
+	 * NODE_NAME is injected by the DaemonSet template, so its presence means
+	 * "scrape this node only". An explicit node_local=off in the aggregate
+	 * config wins over the environment variable; otherwise a single shared
+	 * config could never turn node filtering back off.
+	 */
+	if (opts->node_name && opts->node_name[0] && !opts->node_local_configured)
+		opts->node_local = 1;
 
 	if (opts->namespaces_size == 1)
 	{
@@ -173,11 +194,50 @@ void kubernetes_operator_opts_free(kubernetes_operator_opts *opts)
 	if (!opts)
 		return;
 
+	if (opts->node_name_allocated)
+		free(opts->node_name);
 	for (uint64_t i = 0; i < opts->namespaces_size; ++i)
 		free(opts->namespaces[i]);
 	free(opts->namespaces);
 	free(opts->single_namespace_path);
 	free(opts);
+}
+
+/*
+ * The config layer releases actx->data with a plain free() on every re-apply,
+ * so anything that outlives a single request (the watch stream) must own its
+ * own copy of the options instead of borrowing that block.
+ */
+kubernetes_operator_opts *kubernetes_operator_opts_clone(kubernetes_operator_opts *src)
+{
+	kubernetes_operator_opts *opts = calloc(1, sizeof(*opts));
+	if (!opts)
+		return NULL;
+	if (!src)
+		return opts;
+
+	opts->node_local = src->node_local;
+	opts->node_local_configured = src->node_local_configured;
+	opts->watch = src->watch;
+	opts->watch_configured = src->watch_configured;
+
+	if (src->node_name)
+	{
+		opts->node_name = strdup(src->node_name);
+		opts->node_name_allocated = 1;
+		if (!opts->node_name)
+		{
+			/* Do not degrade node-local scraping to cluster-wide on OOM. */
+			kubernetes_operator_opts_free(opts);
+			return NULL;
+		}
+	}
+	for (uint64_t i = 0; i < src->namespaces_size; ++i)
+		kubernetes_operator_opts_add_namespace(opts, src->namespaces[i]);
+	if (src->single_namespace_path)
+		opts->single_namespace_path = strdup(src->single_namespace_path);
+
+	return opts;
 }
 
 uint8_t kubernetes_pod_namespace_allowed(const char *namespace, kubernetes_operator_opts *opts)
@@ -560,7 +620,7 @@ void kubernetes_reconcile_pod(json_t *item, context_arg *carg, kubernetes_operat
 
 	json_t *annotations = json_object_get(metadata, "annotations");
 
-	alligator_ht hash;
+	alligator_ht hash = {0};
 	alligator_ht_init(&hash);
 	kubernetes_ports_from_annotations(annotations, &hash, carg);
 
@@ -697,7 +757,15 @@ string *kubernetes_pods_list_mesg(host_aggregator_info *hi, kubernetes_operator_
 		snprintf(path, sizeof(path) - 1, "%s?labelSelector=%s", api_path, KUBE_LABEL_SELECTOR);
 
 	alligator_ht *merged_env = kubernetes_incluster_env(env);
-	string *ret = string_init_add_auto(gen_http_query(0, hi->query, path, hi->host, "alligator",
+	/*
+	 * hi->query carries aggregate options (node_local, namespace, watch, ...)
+	 * that kubernetes_operator_opts_from_json() has already turned into opts;
+	 * the list path above is built from opts. Passing the query as method_query
+	 * would prepend "?node_local=on" to the path and the API server answers
+	 * 400 Bad Request. Callers that do not parse options (kubernetes_endpoint)
+	 * get node filtering from NODE_NAME instead.
+	 */
+	string *ret = string_init_add_auto(gen_http_query(0, NULL, path, hi->host, "alligator",
 		hi->auth, NULL, merged_env, proxy_settings, NULL));
 	if (merged_env && merged_env != env)
 	{

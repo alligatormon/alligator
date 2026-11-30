@@ -33,6 +33,13 @@ daemonset:
   updateStrategy: RollingUpdate
   hostNetwork: false
   priorityClassName: ""
+  # Container command. Defaults to the binary directly so that `args` (the
+  # rendered ConfigMap path) is honored: the Docker Hub image is built with a
+  # shell-form ENTRYPOINT (`/bin/sh -c /usr/bin/alligator`) that drops args.
+  # Set to [] to fall back to the image ENTRYPOINT (e.g. env-driven wrappers
+  # such as ALLIGATOR_CONFIG_FROM_ENV=1).
+  command:
+    - /usr/bin/alligator
   args:
     - /etc/alligator
 
@@ -40,6 +47,10 @@ resources: {}
 nodeSelector: {}
 tolerations: []
 affinity: {}
+
+extraEnv: []
+extraVolumes: []
+extraVolumeMounts: []
 
 operator:
   enabled: true
@@ -64,13 +75,46 @@ config:
   entrypoint:
     port: 1111
     api: true
-    handler: prometheus
+    # Empty = default Prometheus scrape handler. Set only for a named parser
+    # handler (auditd, rsyslog-impstats, mtail, vrl, grok, …).
+    handler: ""
     allowCidrs: []
   system:
     cadvisor:
       enabled: false
   aggregates: []
   mtail: []
+  # Raw lines appended inside the top-level block, e.g. ["query { ... }"].
+  extra: []
+
+# Push everything collected by the operator to an OTLP endpoint
+# (scheduler + action, datasource internal). Useful where there is no
+# in-cluster Prometheus to scrape the headless Service.
+otlp:
+  enabled: false
+  url: ""
+  period: 45s
+  # otlp_protobuf (HTTP/protobuf default), otlp (HTTP/JSON), otlp_grpc, openmetrics
+  serializer: otlp_protobuf
+  # PromQL-ish selector on metric names, applied before export.
+  filter: '{__name__!~"^(go_|process_|scrape_|promhttp\\.)"}'
+  # Prefix every exported metric name: <prefix>.<original_name>
+  metricNamePrefix: ""
+  # add_label deployment/namespace. Empty values fall back to the release
+  # fullname and the release namespace.
+  deployment: ""
+  namespace: ""
+  # Extra static labels: {key: value}
+  addLabels: {}
+  tls:
+    # Existing Secret mounted at tls.mountPath (expects tls.crt / tls.key [/ca.crt]).
+    secretName: ""
+    mountPath: /secrets
+    certificate: ""
+    key: ""
+    ca: ""
+    # "", "on" or "off"
+    verify: ""
 
 serviceMonitor:
   enabled: false

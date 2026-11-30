@@ -28,11 +28,59 @@ helm upgrade alligator ./deploy/charts/alligator -n monitoring -f my-values.yaml
 | `operator.namespaces` | Limit to namespaces (empty = all allowed by RBAC) |
 | `cluster.enabled` | Enable sharedlock cluster block |
 | `cluster.dynamicPeers` | Discover peers from headless Service Endpoints |
+| `otlp.enabled` | Push collected metrics to an OTLP endpoint (`scheduler` + `action`, `datasource internal`) |
+| `otlp.url` | OTLP endpoint, e.g. `https://collector:9443/api/v1/otlp/v1/metrics` |
+| `otlp.serializer` | `otlp_protobuf` (default), `otlp` (JSON), `otlp_grpc`, `openmetrics` |
+| `otlp.tls.*` | Client cert/key/CA and `tls_verify`; `secretName` mounts an existing Secret at `mountPath` |
+| `daemonset.command` | Override container command (needed for images whose ENTRYPOINT ignores `args`) |
+| `extraEnv` / `extraVolumes` / `extraVolumeMounts` | Escape hatches for image-specific settings |
 | `serviceMonitor.enabled` | Create Prometheus PodMonitor |
+
+## Images and the ENTRYPOINT trap
+
+The chart passes `args: [/etc/alligator]`, i.e. the rendered ConfigMap is authoritative. Images built with a **shell-form** ENTRYPOINT (`ENTRYPOINT /usr/bin/alligator`) collapse to `/bin/sh -c /usr/bin/alligator` and silently ignore `args` — the collector then starts with its own default config and the operator never runs. That is the case for the published Docker Hub image.
+
+The chart therefore defaults to an explicit command:
+
+```yaml
+daemonset:
+  command:
+    - /usr/bin/alligator
+```
+
+Set `daemonset.command: []` only if you intentionally use an image wrapper that generates its own config (e.g. `ALLIGATOR_CONFIG_FROM_ENV=1` plus `extraEnv`); then the ConfigMap is not used.
+
+A mirror image works the same way:
+
+```yaml
+image:
+  repository: alligatormon/alligator
+  tag: "2.3.0"
+```
+
+## OTLP push (clusters without in-cluster Prometheus)
+
+The Prometheus path assumes something scrapes the headless Service. Where there is no in-cluster Prometheus (or no `monitoring.coreos.com` CRDs), push instead: the `scheduler` exports the internal metric store — including everything the operator just scraped — to an OTLP endpoint.
+
+```yaml
+otlp:
+  enabled: true
+  url: https://collector.example:9443/api/v1/otlp/v1/metrics
+  period: 45s
+  serializer: otlp_protobuf
+  metricNamePrefix: alligator
+  tls:
+    secretName: common-certs     # tls.crt / tls.key in the Secret
+    verify: "off"                # omit to keep the client default (off for actions, see docs)
+  addLabels:
+    hostname: alligator-k8s
+```
+
+Every target the operator builds already carries `alligator_instance` (pod FQDN from `ALLIGATOR_INSTANCE`), which survives export to OTLP attributes — that is how per-node series stay distinguishable. Disable `serviceMonitor` and the PodMonitor when nothing scrapes the Service.
 
 ## Scraped workloads (label + annotations + ports)
 
-The operator **watch/list** only requests pods with label `alligator.io/enabled=true` (fewer objects from the API). Each workload you want scraped must carry that label (or rely on the legacy `alligator/scrape` annotation alone — see below).
+The operator **watch/list** only requests pods with label `alligator.io/enabled=true` (fewer objects from the API). Every workload you want scraped must carry that label — the `alligator/scrape` annotation alone is **not** enough, because such pods never match the API label selector.
 
 ### Why both `spec.containers[].ports` and annotations?
 

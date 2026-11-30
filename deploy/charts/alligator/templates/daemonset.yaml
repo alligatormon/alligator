@@ -43,6 +43,10 @@ spec:
         - name: alligator
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- with .Values.daemonset.command }}
+          command:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           args:
             {{- toYaml .Values.daemonset.args | nindent 12 }}
           ports:
@@ -50,36 +54,35 @@ spec:
               containerPort: {{ .Values.config.entrypoint.port }}
               protocol: TCP
           env:
-            - name: NODE_NAME
-              valueFrom:
-                fieldRef:
-                  fieldPath: spec.nodeName
-            - name: POD_NAME
-              valueFrom:
-                fieldRef:
-                  fieldPath: metadata.name
-            - name: POD_NAMESPACE
-              valueFrom:
-                fieldRef:
-                  fieldPath: metadata.namespace
-            - name: ALLIGATOR_INSTANCE
-              value: "$(POD_NAME).{{ include "alligator.fullname" . }}-headless.$(POD_NAMESPACE).svc.cluster.local:{{ .Values.service.headless.port }}"
-            - name: ALLIGATOR__ENTRYPOINT0__INSTANCE
-              value: "$(POD_NAME).{{ include "alligator.fullname" . }}-headless.$(POD_NAMESPACE).svc.cluster.local:{{ .Values.service.headless.port }}"
+            {{- $instance := printf "$(POD_NAME).%s-headless.$(POD_NAMESPACE).svc.cluster.local:%v" (include "alligator.fullname" .) .Values.service.headless.port }}
+            {{- $env := list }}
+            {{- if .Values.operator.nodeLocal }}
+            {{- $env = append $env (dict "name" "NODE_NAME" "valueFrom" (dict "fieldRef" (dict "fieldPath" "spec.nodeName"))) }}
+            {{- end }}
+            {{- $env = append $env (dict "name" "POD_NAME" "valueFrom" (dict "fieldRef" (dict "fieldPath" "metadata.name"))) }}
+            {{- $env = append $env (dict "name" "POD_NAMESPACE" "valueFrom" (dict "fieldRef" (dict "fieldPath" "metadata.namespace"))) }}
+            {{- $env = append $env (dict "name" "ALLIGATOR_INSTANCE" "value" $instance) }}
+            {{- $env = append $env (dict "name" "ALLIGATOR__ENTRYPOINT0__INSTANCE" "value" $instance) }}
             {{- if .Values.cluster.enabled }}
-            - name: ALLIGATOR_CLUSTER_NAME
-              value: {{ .Values.cluster.name | quote }}
-            - name: ALLIGATOR__ENTRYPOINT0__CLUSTER
-              value: {{ .Values.cluster.name | quote }}
+            {{- $env = append $env (dict "name" "ALLIGATOR_CLUSTER_NAME" "value" .Values.cluster.name) }}
+            {{- $env = append $env (dict "name" "ALLIGATOR__ENTRYPOINT0__CLUSTER" "value" .Values.cluster.name) }}
             {{- if .Values.cluster.dynamicPeers }}
-            - name: ALLIGATOR_K8S_PEERS_SERVICE
-              value: {{ include "alligator.fullname" . }}-headless
-            - name: ALLIGATOR_K8S_PEERS_NAMESPACE
-              valueFrom:
-                fieldRef:
-                  fieldPath: metadata.namespace
-            - name: ALLIGATOR_K8S_PEERS_PORT
-              value: {{ .Values.cluster.port | quote }}
+            {{- $env = append $env (dict "name" "ALLIGATOR_K8S_PEERS_SERVICE" "value" (printf "%s-headless" (include "alligator.fullname" .))) }}
+            {{- $env = append $env (dict "name" "ALLIGATOR_K8S_PEERS_NAMESPACE" "valueFrom" (dict "fieldRef" (dict "fieldPath" "metadata.namespace"))) }}
+            {{- $env = append $env (dict "name" "ALLIGATOR_K8S_PEERS_PORT" "value" (printf "%v" .Values.cluster.port)) }}
+            {{- end }}
+            {{- end }}
+            {{- range .Values.extraEnv }}
+            {{- $env = append $env . }}
+            {{- end }}
+            {{- /* extraEnv wins over built-in values with the same name */}}
+            {{- $lastIndex := dict }}
+            {{- range $i, $e := $env }}
+            {{- $_ := set $lastIndex $e.name $i }}
+            {{- end }}
+            {{- range $i, $e := $env }}
+            {{- if eq (get $lastIndex $e.name) $i }}
+            {{- toYaml (list $e) | nindent 12 }}
             {{- end }}
             {{- end }}
           volumeMounts:
@@ -89,6 +92,14 @@ spec:
             - name: sa-token
               mountPath: /var/run/secrets/kubernetes.io/serviceaccount
               readOnly: true
+            {{- if and .Values.otlp.enabled .Values.otlp.tls.secretName }}
+            - name: otlp-tls
+              mountPath: {{ .Values.otlp.tls.mountPath }}
+              readOnly: true
+            {{- end }}
+            {{- with .Values.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
           {{- with .Values.securityContext }}
           securityContext:
             {{- toYaml . | nindent 12 }}
@@ -115,6 +126,14 @@ spec:
                     - path: namespace
                       fieldRef:
                         fieldPath: metadata.namespace
+        {{- if and .Values.otlp.enabled .Values.otlp.tls.secretName }}
+        - name: otlp-tls
+          secret:
+            secretName: {{ .Values.otlp.tls.secretName }}
+        {{- end }}
+        {{- with .Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
