@@ -15,7 +15,13 @@
 
 static inline void firewall_metric_set(context_arg *carg, const char *metric_name, uint8_t type)
 {
-	namespace_metric_family_set(NULL, carg, metric_name, type, "Firewall rule or traffic counter exported from iptables.");
+	/* Keep HELP identical to the nftables/system registration in system/common.c:
+	 * namespace_metric_family_set() replaces the help on every call, so divergent
+	 * strings make the exposed HELP depend on collector execution order. */
+	const char *help = strstr(metric_name, "packets")
+		? "Total firewall packets by chain/rule labels."
+		: "Total firewall bytes by chain/rule labels.";
+	namespace_metric_family_set(NULL, carg, metric_name, type, help);
 }
 
 void firewall_handler(char *metrics, size_t size, context_arg *carg)
@@ -156,10 +162,10 @@ void firewall_handler(char *metrics, size_t size, context_arg *carg)
 			//
 			//if (ac->log_level > 0)
 			//	printf("pkts is %"PRId64", bytes is %"PRId64", target is '%s', prot is '%s', opt is '%s', in is '%s', out is '%s', source is '%s', destination is '%s', comment is '%s'\n", pkts, bytes, target, prot, opt, in, out, source, destination, comment);
-			firewall_metric_set(carg, "firewall_bytes", METRIC_TYPE_COUNTER);
-			metric_add_labels10("firewall_bytes", &bytes, DATATYPE_UINT, carg, "target", target, "chain", chain, "proto", prot, "opt", opt, "dst", destination, "src", source, "table", table, "comment", comment, "match_set", match_set, "dport", dports);
-			firewall_metric_set(carg, "firewall_packets", METRIC_TYPE_COUNTER);
-			metric_add_labels10("firewall_packets", &pkts, DATATYPE_UINT, carg, "target", target, "chain", chain, "proto", prot, "opt", opt, "dst", destination, "src", source, "table", table, "comment", comment, "match_set", match_set, "dport", dports);
+			firewall_metric_set(carg, "firewall_bytes_total", METRIC_TYPE_COUNTER);
+			metric_add_labels10("firewall_bytes_total", &bytes, DATATYPE_UINT, carg, "target", target, "chain", chain, "proto", prot, "opt", opt, "dst", destination, "src", source, "table", table, "comment", comment, "match_set", match_set, "dport", dports);
+			firewall_metric_set(carg, "firewall_packets_total", METRIC_TYPE_COUNTER);
+			metric_add_labels10("firewall_packets_total", &pkts, DATATYPE_UINT, carg, "target", target, "chain", chain, "proto", prot, "opt", opt, "dst", destination, "src", source, "table", table, "comment", comment, "match_set", match_set, "dport", dports);
 		}
 
 		cur += end;

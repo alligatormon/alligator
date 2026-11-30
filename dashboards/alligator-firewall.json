@@ -111,7 +111,7 @@
             "uid": "000000001"
           },
           "editorMode": "code",
-          "expr": "rate(firewall_bytes{target=\"ACCEPT\", instance=~\"$instance\"}[135s])",
+          "expr": "rate(firewall_bytes_total{target=\"ACCEPT\", instance=~\"$instance\"}[135s])",
           "interval": "",
           "legendFormat": "{{ instance }} {{ comment }} {{ chain }} {{ src }} {{ dst }}",
           "range": true,
@@ -212,7 +212,7 @@
             "uid": "000000001"
           },
           "editorMode": "code",
-          "expr": "rate(firewall_packets{target=\"ACCEPT\", instance=~\"$instance\"}[135s])",
+          "expr": "rate(firewall_packets_total{target=\"ACCEPT\", instance=~\"$instance\"}[135s])",
           "interval": "",
           "legendFormat": "{{ instance }} {{ comment }} {{ chain }} {{ src }} {{ dst }}",
           "range": true,
@@ -436,7 +436,7 @@
           "type": "prometheus",
           "uid": "000000001"
         },
-        "definition": "label_values(firewall_bytes,instance)",
+        "definition": "label_values(firewall_bytes_total,instance)",
         "includeAll": false,
         "label": "instance",
         "multi": true,
@@ -444,7 +444,7 @@
         "options": [],
         "query": {
           "qryType": 1,
-          "query": "label_values(firewall_bytes,instance)",
+          "query": "label_values(firewall_bytes_total,instance)",
           "refId": "PrometheusVariableQueryEditor-VariableQuery"
         },
         "refresh": 1,

@@ -2,6 +2,7 @@ Changelog
 
 ## [unreleased]
 
+- **firewall (iptables parser):** rule counters `firewall_bytes` / `firewall_packets` → `firewall_bytes_total` / `firewall_packets_total`, matching the chain-policy counters and the nftables system collector; `dashboards/alligator-firewall.json` updated.
 - Parsers (OpenMetrics naming/types follow-up, wave 2):
   - **druid:** literal camelCase → snake_case (`self_discovered`, `is_leader`, `curr_size`, …); compaction dynamic keys camel→snake; broker/historical loadstatus → `*_inventory_initialized` / `*_cache_initialized`; labels `data_source` / `group_id` / `detailed_state`.
   - **unbound:** `unbound_query_edns_do_total`, `unbound_num_total`, `unbound_time_elapsed_seconds_total`.
