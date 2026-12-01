@@ -154,6 +154,10 @@ struct context_arg
 	uint8_t icmp_uv_pending;
 	/* After handles close: run icmp_finish_oneshot (oneshot delete). */
 	uint8_t icmp_finish_pending;
+	/* Dup of the ICMP socket watched by poll_socket. carg->fd is the real
+	 * socket used for sendto/recvmsg; close that freely. Close this only from
+	 * the poll uv_close callback (libuv does not close poll fds). -1 if unset. */
+	int icmp_poll_dup_fd;
 	uint64_t icmp_duplicates;
 	uint32_t icmp_last_rtt_ms;
 	uint8_t probe_qr_idx;

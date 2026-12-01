@@ -303,6 +303,8 @@ void carg_inherited_uv_reset(context_arg *carg)
 	memset(&carg->poll_socket, 0, sizeof(carg->poll_socket));
 	carg->icmp_uv_pending = 0;
 	carg->icmp_finish_pending = 0;
+	carg->icmp_poll_dup_fd = -1;
+	carg->fd = -1;
 	carg->http_idle_timer = NULL;
 	carg->http_idle_timer_active = 0;
 	carg->tt_timer = NULL;
@@ -964,6 +966,8 @@ context_arg* context_arg_json_fill(json_t *root, host_aggregator_info *hi, void 
 {
 	context_arg *carg = calloc(1, sizeof(*carg));
 	carg->ttl = -1;
+	carg->fd = -1;
+	carg->icmp_poll_dup_fd = -1;
 	carglog(carg, L_DEBUG, "allocated context argument with hostname '%s'\n", carg->host);
 
 	aconf_mesg_set(carg, mesg, mesg_len);

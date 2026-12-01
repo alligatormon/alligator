@@ -4566,6 +4566,53 @@ static void test_postgresql_poll_dup_survives_socket_replace(void)
 
 /* Garbage conninfo: PQconnectStart succeeds but PQsocket is -1, so set_params
  * fails before dynamic_socket / uv_close. Parent lock must stay 0. */
+/*
+ * ICMP teardown ownership: poll watches a dup of the raw socket. Closing the
+ * real socket (icmp_stop_run_ex) while the poll handle still exists must not
+ * abort in uv__io_poll epoll_ctl — the same class as PQconnectPoll replacing
+ * a watched fd. Regression for the 3.0.0 P0.
+ */
+static void test_icmp_poll_dup_survives_socket_close(void)
+{
+    uv_loop_t loop;
+    uv_poll_t poll;
+    int sv[2];
+    int dupfd;
+    int closed = 0;
+    int i;
+
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, uv_loop_init(&loop));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, socketpair(AF_UNIX, SOCK_STREAM, 0, sv));
+
+    dupfd = dup(sv[0]);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, dupfd >= 0);
+    fcntl(dupfd, F_SETFD, FD_CLOEXEC);
+
+    memset(&poll, 0, sizeof(poll));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, uv_poll_init(&loop, &poll, dupfd));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, uv_poll_start(&poll, UV_READABLE, test_pg_poll_cb));
+
+    /* icmp_stop_run_ex: stop poll, then close the real ICMP socket. */
+    uv_poll_stop(&poll);
+    close(sv[0]);
+    sv[0] = -1;
+
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, uv_poll_start(&poll, UV_WRITABLE, test_pg_poll_cb));
+    for (i = 0; i < 16; i++)
+        uv_run(&loop, UV_RUN_NOWAIT);
+
+    uv_poll_stop(&poll);
+    poll.data = &closed;
+    uv_close((uv_handle_t *)&poll, test_pg_poll_closed);
+    for (i = 0; i < 64 && !closed; i++)
+        uv_run(&loop, UV_RUN_NOWAIT);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, closed);
+
+    close(dupfd);
+    close(sv[1]);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, uv_loop_close(&loop));
+}
+
 static void test_postgresql_child_fail_before_socket_leaves_parent_unlocked(void)
 {
     context_arg *parent = calloc(1, sizeof(*parent));
@@ -4792,6 +4839,7 @@ static void run_parser_suites(char **argv)
     api_test_parser_squid_mem();
     test_grok_pcre_expand_and_match();
     test_postgresql_poll_dup_survives_socket_replace();
+    test_icmp_poll_dup_survives_socket_close();
     test_postgresql_child_fail_before_socket_leaves_parent_unlocked();
     test_postgresql_poll_abandon_when_closing();
     test_postgresql_run_close_already_closing();

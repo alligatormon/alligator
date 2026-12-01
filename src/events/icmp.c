@@ -208,9 +208,14 @@ static void icmp_uv_handle_closed(uv_handle_t *handle)
 	/* Embedded handles live inside context_arg; zero so icmp_start can re-init. */
 	if (type == UV_TIMER)
 		memset(handle, 0, sizeof(uv_timer_t));
-	else if (type == UV_POLL)
+	else if (type == UV_POLL) {
+		/* libuv does not close the polled fd; we own the dup. */
+		if (carg && carg->icmp_poll_dup_fd >= 0) {
+			close(carg->icmp_poll_dup_fd);
+			carg->icmp_poll_dup_fd = -1;
+		}
 		memset(handle, 0, sizeof(uv_poll_t));
-	else
+	} else
 		handle->data = NULL;
 
 	if (!carg)
@@ -285,8 +290,14 @@ static void icmp_stop_run_ex(context_arg *carg, int finish_oneshot)
 		uv_timer_stop(&carg->t_seq_timer);
 	if (carg->poll_socket.loop && !uv_is_closing((uv_handle_t *)&carg->poll_socket))
 		uv_poll_stop(&carg->poll_socket);
-	/* calloc leaves fd=0; only close a real socket from icmp_start. */
-	if (carg->fd > 0) {
+	/*
+	 * Close the ICMP socket immediately. poll_socket watches a dup of this
+	 * fd (see icmp_start), so close() here cannot race libuv's epoll_ctl —
+	 * the same abort class as PQconnectPoll replacing a watched fd
+	 * (postgresql_poll_bind). The dup is closed from the poll uv_close cb.
+	 * fd >= 0: socket() may return 0; calloc left 0 was never a live socket.
+	 */
+	if (carg->fd >= 0) {
 		close(carg->fd);
 		carg->fd = -1;
 	}
@@ -727,13 +738,41 @@ void icmp_start(void *arg)
 		return;
 	}
 
-	carg->fd = sd;
+	{
+		int poll_fd;
+		int err;
+
+		/* Poll a dup so stop_run can close(sd) without EBADF in uv__io_poll. */
+		poll_fd = dup(sd);
+		if (poll_fd < 0) {
+			carglog(carg, L_ERROR, "icmp: dup raw socket failed error=%s\n", strerror(errno));
+			close(sd);
+			carg->lock = 0;
+			icmp_oneshot_fail_early(carg);
+			return;
+		}
+		fcntl(poll_fd, F_SETFD, FD_CLOEXEC);
+
+		carg->fd = sd;
+		carg->icmp_poll_dup_fd = poll_fd;
+
+		err = uv_poll_init(carg->loop, &carg->poll_socket, poll_fd);
+		if (err) {
+			carglog(carg, L_ERROR, "icmp: uv_poll_init failed: %s\n", uv_strerror(err));
+			close(sd);
+			close(poll_fd);
+			carg->fd = -1;
+			carg->icmp_poll_dup_fd = -1;
+			carg->lock = 0;
+			icmp_oneshot_fail_early(carg);
+			return;
+		}
+	}
 
 	uv_timer_init(carg->loop, &carg->t_timeout);
 	uv_timer_init(carg->loop, &carg->t_towrite);
 	uv_timer_init(carg->loop, &carg->t_seq_timer);
 
-	uv_poll_init(carg->loop, &carg->poll_socket, sd);
 	carg->poll_socket.data = carg;
 	carg->t_towrite.data = carg;
 	carg->t_seq_timer.data = carg;
