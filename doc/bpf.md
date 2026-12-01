@@ -8,7 +8,7 @@ This does not change `perf_events_total`, `perf_events_scaling_ratio`, or `perf_
 
 ## Requirements
 
-On Linux the collectors are built by default for every build type (Debug, Release, RelWithDebInfo, MinSizeRel). The build needs `clang`, `bpftool`, static `libbpf.a` (system/pkg-config), and Conan `elfutils/0.195` for static `libelf` (zlib comes in through that graph). Alligator does not link `/lib64/libbpf.so.1`. Pass `-DENABLE_BPF=OFF` to leave the collectors out.
+On Linux the collectors are built by default for every build type (Debug, Release, RelWithDebInfo, MinSizeRel). The build needs `clang`, `bpftool`, static `libbpf.a` (system/pkg-config), and Conan `elfutils/0.195` for static `libelf` (zlib comes in through that graph). Alligator does not link `/lib64/libbpf.so.1`. Pass `conan install . --build=missing -o '&:bpf=False'` to drop the libbpf/elfutils requirements and set `ENABLE_BPF=OFF` in the Conan toolchain; `-DENABLE_BPF=OFF` alone disables the CMake side without removing elfutils from the Conan graph.
 
 At runtime the kernel must be 5.8 or newer and `/sys/kernel/btf/vmlinux` must be readable. Custom kprobe and uprobe probes need 5.15. `lock_contention` needs 5.17 and is skipped on older kernels.
 

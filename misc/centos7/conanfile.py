@@ -1,11 +1,15 @@
 from conan import ConanFile
-from conan.tools.cmake import cmake_layout
+from conan.tools.cmake import CMakeToolchain, cmake_layout
 
 
 class AlligatorCentos7Conan(ConanFile):
 	settings = "os", "compiler", "build_type", "arch"
-	generators = "CMakeDeps", "CMakeToolchain"
+	generators = "CMakeDeps"
+	# eBPF collectors are enabled by default on Linux. Pass -o '&:bpf=False' to
+	# drop libbpf/elfutils from the graph and set ENABLE_BPF=OFF in the toolchain.
+	options = {"bpf": [True, False]}
 	default_options = {
+		"bpf": True,
 		"pcre/*:with_jit": True,
 		"libpq/*:with_openssl": True,
 		"libpq/*:shared": False,
@@ -24,6 +28,11 @@ class AlligatorCentos7Conan(ConanFile):
 	def layout(self):
 		cmake_layout(self)
 
+	def generate(self):
+		tc = CMakeToolchain(self)
+		tc.variables["ENABLE_BPF"] = bool(self.options.bpf) and self.settings.os == "Linux"
+		tc.generate()
+
 	def requirements(self):
 		self.requires("libuv/1.44.2")
 		self.requires("jansson/2.13.1")
@@ -36,4 +45,5 @@ class AlligatorCentos7Conan(ConanFile):
 		self.requires("zlib/1.3.1")
 		self.requires("librdkafka/2.14.2")
 		self.requires("libmaxminddb/1.12.2")
-		self.requires("elfutils/0.195")
+		if self.options.bpf and self.settings.os == "Linux":
+			self.requires("elfutils/0.195")

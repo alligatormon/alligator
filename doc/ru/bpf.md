@@ -8,7 +8,7 @@
 
 ## Требования
 
-На Linux collectors собираются по умолчанию для любого типа сборки (Debug, Release, RelWithDebInfo, MinSizeRel). Нужны `clang`, `bpftool`, статический `libbpf.a` (system/pkg-config) и Conan `elfutils/0.195` для статического `libelf` (zlib приходит через этот граф). Alligator не линкует `/lib64/libbpf.so.1`. `-DENABLE_BPF=OFF` отключает сборку.
+На Linux collectors собираются по умолчанию для любого типа сборки (Debug, Release, RelWithDebInfo, MinSizeRel). Нужны `clang`, `bpftool`, статический `libbpf.a` (system/pkg-config) и Conan `elfutils/0.195` для статического `libelf` (zlib приходит через этот граф). Alligator не линкует `/lib64/libbpf.so.1`. `conan install . --build=missing -o '&:bpf=False'` убирает libbpf/elfutils из графа Conan и выставляет `ENABLE_BPF=OFF` в toolchain; один `-DENABLE_BPF=OFF` отключает только CMake-часть и не убирает elfutils из графа Conan.
 
 В runtime нужен kernel 5.8+ и читаемый `/sys/kernel/btf/vmlinux`. Custom kprobe и uprobe требуют 5.15. `lock_contention` требует 5.17 и пропускается на более старых ядрах.
 

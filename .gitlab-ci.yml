@@ -75,10 +75,10 @@ static-analyzer:
   - pip3 install -q --break-system-packages conan==2.26.1
   - mkdir -p ~/.conan/profiles/
   - conan profile detect --force
-  - conan install . --build=missing  -s build_type=Debug
+  - conan install . --build=missing -s build_type=Debug -o '&:bpf=False'
   - conan build external/
 
-  - cmake -S . -B build   -DCMAKE_TOOLCHAIN_FILE=build/Debug/generators/conan_toolchain.cmake   -DCMAKE_BUILD_TYPE=Debug
+  - cmake -S . -B build   -DCMAKE_TOOLCHAIN_FILE=build/Debug/generators/conan_toolchain.cmake   -DCMAKE_BUILD_TYPE=Debug -DENABLE_BPF=OFF
   - 'cmake --build build --target alligator_analyze --parallel 3 > clang-analyze.log 2>&1 || { grep -E "error:|warning:" clang-analyze.log | head -n 80 || true; echo "--- tail ---"; tail -n 40 clang-analyze.log; exit 1; }'
   - 'grep -E "error:|warning:" clang-analyze.log | head -n 80 || true'
   - 'echo "clang-analyze log lines $(wc -l < clang-analyze.log)"'
@@ -109,10 +109,10 @@ static-lint:
   - pip3 install -q --break-system-packages conan==2.26.1
   - mkdir -p ~/.conan/profiles/
   - conan profile detect --force
-  - conan install . --build=missing -s build_type=Debug
+  - conan install . --build=missing -s build_type=Debug -o '&:bpf=False'
   - conan build external/
 
-  - cmake -S . -B build   -DCMAKE_TOOLCHAIN_FILE=build/Debug/generators/conan_toolchain.cmake   -DCMAKE_BUILD_TYPE=Debug
+  - cmake -S . -B build   -DCMAKE_TOOLCHAIN_FILE=build/Debug/generators/conan_toolchain.cmake   -DCMAKE_BUILD_TYPE=Debug -DENABLE_BPF=OFF
   - 'cmake --build build --target alligator_lint --parallel 3 > clang-lint.log 2>&1 || { grep -E "error:|warning:" clang-lint.log | head -n 80 || true; echo "--- tail ---"; tail -n 40 clang-lint.log; exit 1; }'
   - 'grep -E "error:|warning:" clang-lint.log | head -n 80 || true'
   - 'echo "clang-lint log lines $(wc -l < clang-lint.log)"'
@@ -141,10 +141,10 @@ memcheck:
 
   - pip3 install -q conan==2.26.1
   - conan profile detect --force
-  - conan install . --build=missing -s build_type=Debug
+  - conan install . --build=missing -s build_type=Debug -o '&:bpf=False'
   - conan build external/
 
-  - cmake -S . -B build   -DCMAKE_TOOLCHAIN_FILE=build/Debug/generators/conan_toolchain.cmake   -DCMAKE_BUILD_TYPE=Debug
+  - cmake -S . -B build   -DCMAKE_TOOLCHAIN_FILE=build/Debug/generators/conan_toolchain.cmake   -DCMAKE_BUILD_TYPE=Debug -DENABLE_BPF=OFF
   - cmake --build build  --parallel 3
 
   - valgrind --leak-check=full --track-origins=yes ./build/alligator > valgrind.log 2>&1 &
@@ -205,13 +205,13 @@ deploy_centos7:
   - pip3 install -q conan==2.19.1
   - conan profile detect --force
 
-  - conan install . --build=missing || true
+  - conan install . --build=missing -o '&:bpf=False' || true
   - ln -sf /usr/bin/m4 /root/.conan2/p/m48c2694838e05b/p/bin/m4
-  - conan install . --build=missing
+  - conan install . --build=missing -o '&:bpf=False'
 
   - conan build external/
 
-  - cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=build/Release/generators/conan_toolchain.cmake -DCPACK_GENERATOR=RPM -DCMAKE_BUILD_TYPE=Release
+  - cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=build/Release/generators/conan_toolchain.cmake -DCPACK_GENERATOR=RPM -DCMAKE_BUILD_TYPE=Release -DENABLE_BPF=OFF
   - cmake --build build  --parallel 3
   - cd build
   - cpack -G RPM
@@ -312,16 +312,16 @@ deploy_ubuntu1604:
   - /opt/conda/bin/pip install -q conan==2.19.1
   - /opt/conda/bin/conan profile detect --force
 
-  - /opt/conda/bin/conan install . --build=missing || true
+  - /opt/conda/bin/conan install . --build=missing -o '&:bpf=False' || true
   - ln -sf /usr/bin/m4 /root/.conan2/p/m48c2694838e05b/p/bin/m4
-  - /opt/conda/bin/conan install . --build=missing
+  - /opt/conda/bin/conan install . --build=missing -o '&:bpf=False'
 
   - /opt/conda/bin/conan build external/
   - wget https://go.dev/dl/go1.22.1.linux-amd64.tar.gz
   - tar -C /usr/local -xzf go1.22.1.linux-amd64.tar.gz
   - ln -sf /usr/local/go/bin/go /usr/bin/go
 
-  - cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=build/Release/generators/conan_toolchain.cmake -DCPACK_GENERATOR=DEB -DCMAKE_BUILD_TYPE=Release
+  - cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=build/Release/generators/conan_toolchain.cmake -DCPACK_GENERATOR=DEB -DCMAKE_BUILD_TYPE=Release -DENABLE_BPF=OFF
   - cmake --build build --parallel 3
   - cd build
   - cpack -G DEB
@@ -351,16 +351,16 @@ deploy_ubuntu2004:
   - sed -i -e 's$libpq/17.7$libpq/15.5$g' conanfile.py
   - conan profile detect --force
 
-  - conan install . --build=missing || true
+  - conan install . --build=missing -o '&:bpf=False' || true
   - ln -sf /usr/bin/m4 /root/.conan2/p/m48c2694838e05b/p/bin/m4
-  - conan install . --build=missing
+  - conan install . --build=missing -o '&:bpf=False'
 
   - conan build external/
   - wget https://go.dev/dl/go1.22.1.linux-amd64.tar.gz
   - tar -C /usr/local -xzf go1.22.1.linux-amd64.tar.gz
   - ln -s /usr/local/go/bin/go /usr/bin/go
 
-  - cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=build/Release/generators/conan_toolchain.cmake -DCPACK_GENERATOR=DEB -DCMAKE_BUILD_TYPE=Release
+  - cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=build/Release/generators/conan_toolchain.cmake -DCPACK_GENERATOR=DEB -DCMAKE_BUILD_TYPE=Release -DENABLE_BPF=OFF
   - cmake --build build  --parallel 3
   - cd build
   - cpack -G DEB
@@ -378,7 +378,7 @@ deploy_ubuntu2204:
     TZ: Etc/UTC
   script:
   - apt-get update -qq
-  - apt-get -qq -y install git cmake make libtool rake python3-pip gcc g++ libsystemd-dev libudev-dev clang golang-go curl libvirt-dev smartmontools libbpf-dev zlib1g-dev pkg-config
+  - apt-get -qq -y install git cmake make libtool rake python3-pip gcc g++ libsystemd-dev libudev-dev clang llvm golang-go curl libvirt-dev smartmontools libbpf-dev zlib1g-dev pkg-config
   - sh misc/install-bpftool.sh
   - update-smart-drivedb
   - git submodule sync --recursive
@@ -417,7 +417,7 @@ deploy_ubuntu2404:
     TZ: Etc/UTC
   script:
   - apt-get update -qq
-  - apt-get -qq -y install git cmake make libtool rake python3-pip gcc g++ libsystemd-dev libudev-dev clang golang-go curl libvirt-dev smartmontools libbpf-dev zlib1g-dev pkg-config
+  - apt-get -qq -y install git cmake make libtool rake python3-pip gcc g++ libsystemd-dev libudev-dev clang llvm golang-go curl libvirt-dev smartmontools libbpf-dev zlib1g-dev pkg-config
   - sh misc/install-bpftool.sh
   - update-smart-drivedb
   - git submodule sync --recursive
@@ -456,7 +456,7 @@ deploy_ubuntu2604:
     TZ: Etc/UTC
   script:
   - apt-get update -qq
-  - apt-get -qq -y install git cmake make libtool rake python3-pip gcc g++ libsystemd-dev libudev-dev clang golang-go curl libvirt-dev smartmontools gnupg libbpf-dev zlib1g-dev pkg-config bpftool
+  - apt-get -qq -y install git cmake make libtool rake python3-pip gcc g++ libsystemd-dev libudev-dev clang llvm golang-go curl libvirt-dev smartmontools gnupg libbpf-dev zlib1g-dev pkg-config bpftool
   - sh misc/install-bpftool.sh
   - update-smart-drivedb
   - git submodule sync --recursive
@@ -506,8 +506,7 @@ deploy_debian11:
     echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/99no-check-valid
     echo 'Acquire::Retries "3";' >> /etc/apt/apt.conf.d/99no-check-valid
   - apt-get update -qq
-  - apt-get -qq -y install git cmake make libtool rake python3-pip gcc g++ libsystemd-dev libudev-dev clang curl wget libyaml-0-2 pkg-config libvirt-dev smartmontools libbpf-dev zlib1g-dev bpftool
-  - sh misc/install-bpftool.sh
+  - apt-get -qq -y install git cmake make libtool rake python3-pip gcc g++ libsystemd-dev libudev-dev clang curl wget libyaml-0-2 pkg-config libvirt-dev smartmontools
   - apt-get -qq -y install --only-upgrade m4
   - m4 --version
   - update-smart-drivedb
@@ -519,16 +518,16 @@ deploy_debian11:
   - sed -i -e 's$libpq/17.7$libpq/15.5$g' conanfile.py
   - conan profile detect --force
 
-  - conan install . --build=missing || true
+  - conan install . --build=missing -o '&:bpf=False' || true
   - ln -sf /usr/bin/m4 /root/.conan2/p/m48c2694838e05b/p/bin/m4
-  - conan install . --build=missing
+  - conan install . --build=missing -o '&:bpf=False'
 
   - conan build external/
   - wget https://go.dev/dl/go1.22.1.linux-amd64.tar.gz
   - tar -C /usr/local -xzf go1.22.1.linux-amd64.tar.gz
   - ln -s /usr/local/go/bin/go /usr/bin/go
 
-  - cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=build/Release/generators/conan_toolchain.cmake -DCPACK_GENERATOR=DEB -DCMAKE_BUILD_TYPE=Release
+  - cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=build/Release/generators/conan_toolchain.cmake -DCPACK_GENERATOR=DEB -DCMAKE_BUILD_TYPE=Release -DENABLE_BPF=OFF
   - cmake --build build  --parallel 3
   - cd build
   - cpack -G DEB
@@ -546,7 +545,7 @@ deploy_debian12:
     TZ: Etc/UTC
   script:
   - apt-get update -qq
-  - apt-get -qq -y install git cmake make libtool rake python3-pip gcc g++ libsystemd-dev libudev-dev clang golang-go curl libvirt-dev smartmontools libbpf-dev zlib1g-dev pkg-config bpftool
+  - apt-get -qq -y install git cmake make libtool rake python3-pip gcc g++ libsystemd-dev libudev-dev clang llvm golang-go curl libvirt-dev smartmontools libbpf-dev zlib1g-dev pkg-config bpftool
   - sh misc/install-bpftool.sh
   - update-smart-drivedb
   - git submodule sync --recursive
@@ -555,6 +554,15 @@ deploy_debian12:
 
   - pip3 install -q --break-system-packages conan==2.26.1
   - conan profile detect --force
+  # sourceware.org returns 403 to some CI addresses. Conan then refuses elfutils/0.195.
+  # Seed its source cache from the kernel.org mirror (sha256 is the recipe's).
+  - |
+    SHA=37629fdf7f1f3dc2818e138fca2b8094177d6c2d0f701d3bb650a561218dc026
+    CACHE="${CONAN_HOME:-$HOME/.conan2}/sources"
+    mkdir -p "$CACHE/s" "$CACHE/locks"
+    curl -fsSL -o "$CACHE/s/$SHA" https://mirrors.kernel.org/sourceware/elfutils/0.195/elfutils-0.195.tar.bz2
+    echo "$SHA  $CACHE/s/$SHA" | sha256sum -c -
+    echo "core.sources:download_cache=$CACHE" >> "${CONAN_HOME:-$HOME/.conan2}/global.conf"
   - conan install . --build=missing
   - conan build external/
 

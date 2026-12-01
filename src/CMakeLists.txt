@@ -5,6 +5,8 @@ project(alligator VERSION ${VERSION})
 # Same switch for Debug, Release, RelWithDebInfo, and MinSizeRel.
 # option() will not replace a value already in the cache, so an older
 # configure that stored OFF used to stick for every later build type.
+# The Conan toolchain sets ENABLE_BPF explicitly from the recipe `bpf` option;
+# do not override that value here.
 set(_BPF_HELP "Build eBPF kprobe and uprobe collectors for every build type (Linux, static libbpf + Conan elfutils, clang, bpftool, BTF)")
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	set(_BPF_DEFAULT ON)
@@ -12,7 +14,10 @@ else()
 	set(_BPF_DEFAULT OFF)
 endif()
 get_property(_bpf_help CACHE ENABLE_BPF PROPERTY HELPSTRING)
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND _bpf_help MATCHES "bpftool" AND NOT _bpf_help MATCHES "every build type")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
+		AND NOT "${CMAKE_TOOLCHAIN_FILE}" MATCHES "conan_toolchain"
+		AND _bpf_help MATCHES "bpftool"
+		AND NOT _bpf_help MATCHES "every build type")
 	set(ENABLE_BPF ON CACHE BOOL "${_BPF_HELP}" FORCE)
 endif()
 unset(_bpf_help)
