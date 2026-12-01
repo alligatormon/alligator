@@ -9,6 +9,7 @@
 #include "metric/namespace.h"
 #include "metric/labels.h"
 #include "metric/metrictree.h"
+#include "common/logs.h"
 #include "main.h"
 #include "parsers/pushgateway.h"
 #define METRIC_LABEL_MAX_SIZE 255
@@ -197,16 +198,27 @@ alligator_ht *get_labels_from_url_pushgateway_format(char *uri, size_t uri_size,
 
 		metric_label_value_validator_normalizer(key, key_len);
 
-
+		/* Normalize then validate: digit-leading names like "0" are invalid
+		 * Prometheus labels. Text ingest already rejects them; URL grouping
+		 * keys must too, or a push creates a bogus series such as
+		 * process_open_fds{job="…",0=""}. */
 		metric_name_normalizer(mname, mname_len);
-		labels_hash_insert_nocache(lbl, mname, key);
+		size_t name_len = strlen(mname);
+		if (!name_len || !metric_name_validator(mname, name_len))
+		{
+			carglog(carg, L_WARN, "pushgateway: skip invalid URL label name '%s' in '%.*s'\n",
+				mname, (int)uri_size, uri);
+		}
+		else
+			labels_hash_insert_nocache(lbl, mname, key);
 
 		++index_get;
 		if (index_get >= uri_size || uri[index_get]==0)
 			break;
 	}
 
-	carg->parser_status = 1;
+	if (carg)
+		carg->parser_status = 1;
 	return lbl;
 }
 

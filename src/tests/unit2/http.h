@@ -133,9 +133,22 @@ void test_http_proto_parsers()
     assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "/api/v1/config", r->uri);
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 11, r->http_version);
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 4, r->content_length);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 4, (int)r->body_size);
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 5, r->expire);
     assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, r->auth_other);
     assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "Token abc", r->auth_other);
+    http_reply_data_free(r);
+
+    /* Trailing pipelined bytes must not inflate body_size past Content-Length. */
+    char *piped = "PUT /metrics/job/a HTTP/1.1\r\nContent-Length: 5\r\n\r\nhello"
+                  "PUT /metrics/job/a/0/x HTTP/1.1\r\nContent-Length: 1\r\n\r\nz";
+    r = http_proto_get_request_data(piped, strlen(piped), "Authorization");
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, r);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, HTTP_METHOD_PUT, r->method);
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "/metrics/job/a", r->uri);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 5, r->content_length);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 5, (int)r->body_size);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, memcmp(r->body, "hello", 5));
     http_reply_data_free(r);
 
     char *resp = "HTTP/1.1 302 Found\r\nLocation: /next\r\nTransfer-Encoding: chunked\r\nContent-Length: 0\r\n\r\n";

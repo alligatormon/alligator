@@ -124,7 +124,10 @@ static int tcp_server_try_dispatch(context_arg *carg)
 	http_reply_data_free(hrdata);
 
 	str = string_init(carg->buffer_response_size ? carg->buffer_response_size : 1024);
-	alligator_multiparser(pastr, paslen, carg->parser_handler, str, carg);
+	/* Parse only this request. paslen may include the next pipelined HTTP
+	 * message; feeding it as the body attaches foreign lines to this URI's
+	 * pushgateway grouping labels. */
+	alligator_multiparser(pastr, msg_size, carg->parser_handler, str, carg);
 
 	if (!str->l)
 	{

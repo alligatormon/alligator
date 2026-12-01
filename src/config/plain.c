@@ -3008,10 +3008,18 @@ char *build_json_from_tokens(config_parser_stat *wstokens, uint64_t token_count)
 						json_array_object_insert(operator_json, "handler", handler);
 
 						++i;
-						json_t *url= json_string(wstokens[i].token->s);
-						json_array_object_insert(operator_json, "url", url);
+						int options_allowed = 1;
+						if (i < token_count && wstokens[i].token && wstokens[i].token->l)
+						{
+							json_t *url = json_string(wstokens[i].token->s);
+							json_array_object_insert(operator_json, "url", url);
+							if (wstokens[i].semicolon)
+								options_allowed = 0; /* url ends the entry, no options follow */
+							else
+								++i; /* url consumed; options loop starts from next token */
+						}
 
-						for (; i < token_count; i++)
+						for (; options_allowed && i < token_count; i++)
 						{
 							char *opt_tok = wstokens[i].token->s;
 							if (plain_metricstransform_has_native_block(wstokens, i, token_count))
@@ -3536,7 +3544,7 @@ char *build_json_from_tokens(config_parser_stat *wstokens, uint64_t token_count)
 					}
 
 				}
-				if (wstokens[i].end)
+				if (i < token_count && wstokens[i].end)
 				{
 					break;
 				}

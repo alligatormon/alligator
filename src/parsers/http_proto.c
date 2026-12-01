@@ -766,6 +766,12 @@ http_reply_data* http_proto_get_request_data(char *buf, size_t size, char *auth_
 		i += strcspn(ret->headers+i, "\n");
 	}
 
+	/* Cap the body to Content-Length when present. Callers may pass a
+	 * buffer that still holds the next pipelined request; without this
+	 * those bytes become part of the metrics payload. */
+	if (ret->content_length > 0 && (size_t)ret->content_length < ret->body_size)
+		ret->body_size = (size_t)ret->content_length;
+
 	http_get_auth_data(ret, auth_header);
 
 	return ret;

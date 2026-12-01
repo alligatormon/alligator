@@ -4800,6 +4800,9 @@ static void run_parser_suites(char **argv)
     api_test_openmetrics_metadata_overwrite();
     api_test_multicollector_mixed_formats();
     api_test_multicollector_pushgateway();
+    api_test_pushgateway_rejects_digit_label_name();
+    api_test_pushgateway_scientific_value_no_digit_label();
+    api_test_cluster_sync_trailing_zero_not_label();
     api_test_pushgateway_proto_body_format();
     api_test_pushgateway_proto_gauge_url_labels();
     api_test_pushgateway_proto_counter_untyped();
@@ -5470,6 +5473,7 @@ static void run_helpers_and_events_suites(void)
     test_config_plain_more_top_level_blocks();
     test_config_plain_grok_mtail_chromecdp_blocks();
     test_config_plain_aggregate_rich_variants();
+    test_config_plain_aggregate_url_with_equals();
     test_config_plain_probe_scheduler_variants();
     test_config_plain_log_scalars_block();
     test_config_plain_extra_blocks_batch();

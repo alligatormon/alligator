@@ -3,6 +3,7 @@
 #include <inttypes.h>
 #include "common/selector.h"
 #include "common/numeric.h"
+#include "common/validator.h"
 #include "metric/namespace.h"
 #include "metric/labels.h"
 #include "events/context_arg.h"
@@ -114,15 +115,37 @@ void cluster_sync_handler(char *metrics, size_t size, context_arg *carg)
 			{
 				if (!*metric_name)
 					strlcpy(metric_name, data, MAX_METRIC_NAME_SIZE);
-				else if ((!next_is_value) && (j != line_len)) {
+				/* Labels only before the empty value separator. Once the
+				   value is seen, later bare tokens are dt_type / ts_set /
+				   ts_ms / wire_datatype — never labels. The old
+				   `j != line_len` guard still let non-final trailing `0`
+				   fields fall into the label branch, and str_get_next
+				   leaves the previous value's bytes after the new NUL, so
+				   a field "0" became label 0="<suffix of prior value>". */
+				else if (!value_seen && !next_is_value) {
 					if (!*data) {
 						next_is_value = 1;
 						continue; // two tabs before value
 					}
 
-					size_t sep = strcspn_n(data, "=", MAX_METRIC_NAME_SIZE-1);
-					strlcpy(label_name, data, sep+1);
-					strlcpy(label_key, data+sep+1, MAX_METRIC_NAME_SIZE);
+					char *eq = strchr(data, '=');
+					if (!eq) {
+						carglog(carg, L_WARN,
+							"cluster_sync_handler: skip non-label token '%s' before value for '%s'\n",
+							data, metric_name[0] ? metric_name : "?");
+						continue;
+					}
+					size_t sep = (size_t)(eq - data);
+					if (sep >= MAX_METRIC_NAME_SIZE)
+						sep = MAX_METRIC_NAME_SIZE - 1;
+					strlcpy(label_name, data, sep + 1);
+					strlcpy(label_key, eq + 1, MAX_METRIC_NAME_SIZE);
+					if (!metric_name_validator(label_name, sep)) {
+						carglog(carg, L_WARN,
+							"cluster_sync_handler: skip invalid label name '%s' for '%s'\n",
+							label_name, metric_name[0] ? metric_name : "?");
+						continue;
+					}
 					labels_hash_insert_nocache(lbl, label_name, label_key);
 				}
 				else if (next_is_value) {

@@ -72,7 +72,8 @@ void config_parse_entry(char *filepath)
 
 	json = config_plain_to_json(context);
 
-	glog(L_ERROR, "config_plain_to_json returned json:\n'%s'\n", json);
+	if (json)
+		glog(L_TRACE, "config_plain_to_json returned json:\n'%s'\n", json);
 	config_json(json);
 	free(json);
 	string_free(context);

@@ -5634,6 +5634,74 @@ void test_config_plain_grok_mtail_chromecdp_blocks()
     }
 }
 
+void test_config_plain_aggregate_url_with_equals()
+{
+    const char *conf =
+        "aggregate {\n"
+        "  kafka kafka://127.0.0.1:9093?security.protocol=SSL&ssl.ca.location=/etc/kafka/ca.crt;\n"
+        "}\n";
+    string *s = string_new();
+    string_cat(s, (char *)conf, strlen(conf));
+    char *json_s = config_plain_to_json(s);
+    string_free(s);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, json_s);
+
+    json_error_t error;
+    json_t *root = json_loads(json_s, 0, &error);
+    free(json_s);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, root);
+
+    json_t *aggregate = json_object_get(root, "aggregate");
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, aggregate);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, json_array_size(aggregate));
+
+    json_t *agg = json_array_get(aggregate, 0);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, agg);
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__,
+        "kafka://127.0.0.1:9093?security.protocol=SSL&ssl.ca.location=/etc/kafka/ca.crt",
+        json_string_value(json_object_get(agg, "url")));
+    assert_ptr_null(__FILE__, __FUNCTION__, __LINE__,
+        json_object_get(agg, "kafka://127.0.0.1:9093?security.protocol"));
+    json_decref(root);
+
+    /* url followed by options, then a url-only entry (semicolon on the url token) */
+    const char *conf2 =
+        "aggregate {\n"
+        "  kafka kafka://127.0.0.1:9093?security.protocol=SSL log_level=info;\n"
+        "  kafka kafka://127.0.0.1:9094?security.protocol=SSL;\n"
+        "}\n";
+    s = string_new();
+    string_cat(s, (char *)conf2, strlen(conf2));
+    json_s = config_plain_to_json(s);
+    string_free(s);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, json_s);
+
+    root = json_loads(json_s, 0, &error);
+    free(json_s);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, root);
+
+    aggregate = json_object_get(root, "aggregate");
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, aggregate);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 2, json_array_size(aggregate));
+
+    agg = json_array_get(aggregate, 0);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, agg);
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__,
+        "kafka://127.0.0.1:9093?security.protocol=SSL",
+        json_string_value(json_object_get(agg, "url")));
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "info",
+        json_string_value(json_object_get(agg, "log_level")));
+    assert_ptr_null(__FILE__, __FUNCTION__, __LINE__,
+        json_object_get(agg, "kafka://127.0.0.1:9093?security.protocol"));
+
+    agg = json_array_get(aggregate, 1);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, agg);
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__,
+        "kafka://127.0.0.1:9094?security.protocol=SSL",
+        json_string_value(json_object_get(agg, "url")));
+    json_decref(root);
+}
+
 void test_config_plain_aggregate_rich_variants()
 {
     const char *conf =

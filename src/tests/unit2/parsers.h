@@ -26,6 +26,8 @@
 #include "common/protobuf_wire.h"
 #include "parsers/pushgateway.h"
 #include "parsers/pushgateway_proto.h"
+#include "cluster/type.h"
+void cluster_sync_handler(char *metrics, size_t size, context_arg *carg);
 void tftp_handler(char *metrics, size_t size, context_arg *carg);
 int8_t gearmand_validator(context_arg *carg, char *data, size_t size);
 void log_handler(char *metrics, size_t size, context_arg *carg);
@@ -4759,6 +4761,96 @@ void api_test_multicollector_pushgateway()
     multicollector(&hd, NULL, 0, carg);
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, carg->parser_status);
     free(carg);
+}
+
+/* Digit-leading URL grouping keys are not valid Prometheus label names.
+ * They must not create a separate series such as metric{job=…,0="x"}. */
+void api_test_pushgateway_rejects_digit_label_name()
+{
+	const char *body =
+		"# TYPE ut_pg_digit_fds gauge\n"
+		"ut_pg_digit_fds 14519\n";
+	pg_ut_push_text(body, "/metrics/job/ut_pg_digit_job/0/x");
+
+	string *out = string_init(4096);
+	metric_str_build(NULL, out, 1, NULL);
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, out);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+		strstr(out->s, "ut_pg_digit_fds{job=\"ut_pg_digit_job\"}") != NULL);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+		strstr(out->s, "ut_pg_digit_fds{job=\"ut_pg_digit_job\",0=") != NULL);
+	string_free(out);
+}
+
+/* Scientific-notation sample values must not invent a bogus label named "0".
+ * Real traffic: process_resident_memory_bytes 5.42273536e+08 on a clean
+ * /metrics/job/<name> URL was suspected of producing {job=…,0="…"}. */
+void api_test_pushgateway_scientific_value_no_digit_label()
+{
+	const char *body =
+		"# HELP ut_pg_sci_rss Resident memory size in bytes.\n"
+		"# TYPE ut_pg_sci_rss gauge\n"
+		"ut_pg_sci_rss 5.42273536e+08\n"
+		"ut_pg_sci_rss2 1.20000512e+08\n";
+	pg_ut_push_text(body, "/metrics/job/ut_pg_sci_job");
+
+	string *out = string_init(8192);
+	metric_str_build(NULL, out, 1, NULL);
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, out);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+		strstr(out->s, "ut_pg_sci_rss{job=\"ut_pg_sci_job\"}") != NULL);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+		strstr(out->s, "ut_pg_sci_rss2{job=\"ut_pg_sci_job\"}") != NULL);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+		strstr(out->s, ",0=") != NULL);
+	/* value must round-trip to the integer magnitude */
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+		strstr(out->s, "542273536") != NULL || strstr(out->s, "5.42273536e+08") != NULL);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+		strstr(out->s, "120000512") != NULL || strstr(out->s, "1.20000512e+08") != NULL);
+	string_free(out);
+}
+
+/* cluster_sync_handler must not turn trailing oplog fields (dt_type=0, ts_set=0, …)
+ * into a label named "0". With the old `j != line_len` label guard, non-final "0"
+ * tokens were labels; str_get_next left the prior value in the field buffer so
+ * label 0 took a suffix such as "0000512" from value "120000512". */
+void api_test_cluster_sync_trailing_zero_not_label()
+{
+	cluster_server_oplog srv = {0};
+	srv.name = "ut_cl_srv";
+	cluster_node cn = {0};
+	cn.name = "ut_cl";
+	cn.servers = &srv;
+	cn.servers_size = 1;
+
+	context_arg carg = {0};
+	carg.cluster_node = &cn;
+	carg.ttl = 300;
+	carg.curr_ttl = 300;
+
+	char line[] =
+		"primary\tut_cl_rss\tjob=ut_cl_job\t\t120000512\t0\t0\t0\t1\n"
+		"primary\tut_cl_rss2\tjob=ut_cl_job\t\t5.42273536e+08\t0\t0\t0\t1\n"
+		"primary\tut_cl_fds\tjob=ut_cl_job\t\t11.000000\t0\t0\t0\t1\n";
+	cluster_sync_handler(line, sizeof(line) - 1, &carg);
+
+	string *out = string_init(8192);
+	metric_str_build(NULL, out, 1, NULL);
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, out);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+		strstr(out->s, "ut_cl_rss{job=\"ut_cl_job\"}") != NULL);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+		strstr(out->s, "120000512") != NULL);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+		strstr(out->s, "ut_cl_rss2{job=\"ut_cl_job\"}") != NULL);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+		strstr(out->s, "ut_cl_fds{job=\"ut_cl_job\"}") != NULL);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+		strstr(out->s, ",0=") != NULL);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+		strstr(out->s, "0=\"0000512\"") != NULL);
+	string_free(out);
 }
 
 void api_test_multicollector_empty_label_value()
