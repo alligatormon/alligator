@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.8)
 
-set(VERSION 3.0.0)
+set(VERSION 3.0.1)
 project(alligator VERSION ${VERSION})
 # Same switch for Debug, Release, RelWithDebInfo, and MinSizeRel.
 # option() will not replace a value already in the cache, so an older
