@@ -26,7 +26,7 @@ tests:
   script:
   - dnf -q install -y 'dnf-command(config-manager)'
   - dnf config-manager --set-enabled crb
-  - yum -q -y install git cmake make libtool rake python3-pip gcc gcc-c++ systemd-devel clang go rpm-build libvirt-devel smartmontools llvm curl perl-FindBin perl-Digest-SHA perl-IPC-Cmd libbpf-devel libbpf-static bpftool
+  - yum -q -y install git cmake make libtool rake python3-pip gcc gcc-c++ systemd-devel clang go rpm-build libvirt-devel smartmontools llvm perl-FindBin perl-Digest-SHA perl-IPC-Cmd libbpf-devel libbpf-static bpftool
   # libpq/17.7 builds with Meson, which exits on Python < 3.10. Stream 9's
   # /usr/bin/python3 is 3.9; expose 3.11 as PATH python3 only. dnf and the
   # pip-installed conan keep the platform interpreter via /usr/bin/python3.
@@ -232,7 +232,7 @@ deploy_centos9:
   script:
   - dnf -q install -y 'dnf-command(config-manager)'
   - dnf config-manager --set-enabled crb
-  - yum -q -y install git cmake make libtool rake python3-pip gcc gcc-c++ systemd-devel clang curl go rpm-build libvirt-devel smartmontools perl-FindBin perl-Digest-SHA perl-IPC-Cmd libbpf-devel libbpf-static bpftool
+  - yum -q -y install git cmake make libtool rake python3-pip gcc gcc-c++ systemd-devel clang go rpm-build libvirt-devel smartmontools perl-FindBin perl-Digest-SHA perl-IPC-Cmd libbpf-devel libbpf-static bpftool
   # libpq/17.7 builds with Meson, which exits on Python < 3.10. Stream 9's
   # /usr/bin/python3 is 3.9; expose 3.11 as PATH python3 only. dnf and the
   # pip-installed conan keep the platform interpreter via /usr/bin/python3.
@@ -268,7 +268,7 @@ deploy_centos10:
   script:
   - dnf -q install -y 'dnf-command(config-manager)'
   - dnf config-manager --set-enabled crb
-  - yum -q -y install git cmake make libtool rake python3-pip gcc gcc-c++ systemd-devel clang curl go rpm-build libvirt-devel smartmontools perl-FindBin perl-Digest-SHA perl-IPC-Cmd gnupg2 libbpf-devel libbpf-static bpftool
+  - yum -q -y install git cmake make libtool rake python3-pip gcc gcc-c++ systemd-devel clang go rpm-build libvirt-devel smartmontools perl-FindBin perl-Digest-SHA perl-IPC-Cmd gnupg2 libbpf-devel libbpf-static bpftool
   - update-smart-drivedb
   - git submodule sync --recursive
   - git submodule update --init --recursive

@@ -17,6 +17,31 @@
 
 #define METRIC_NUMBER_MAX_TEXT 64
 
+/* Overflow-checked addition. __builtin_add_overflow() is GCC >= 5 / clang,
+   while CentOS 7 still builds with GCC 4.8, where the builtin is just an
+   unresolved extern. Both forms return 0 and store the sum on success, and
+   non-zero on overflow, matching the builtin's contract. */
+#if defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 5)
+#define metric_add_overflow_i64(a, b, res) __builtin_add_overflow((a), (b), (res))
+#define metric_add_overflow_u64(a, b, res) __builtin_add_overflow((a), (b), (res))
+#else
+#include <limits.h>
+
+static inline int metric_add_overflow_i64(int64_t a, int64_t b, int64_t *res)
+{
+	if ((b > 0 && a > INT64_MAX - b) || (b < 0 && a < INT64_MIN - b))
+		return 1;
+	*res = a + b;
+	return 0;
+}
+
+static inline int metric_add_overflow_u64(uint64_t a, uint64_t b, uint64_t *res)
+{
+	*res = a + b;
+	return *res < a;
+}
+#endif
+
 typedef enum metric_number_kind
 {
 	METRIC_NUMBER_INVALID = 0,

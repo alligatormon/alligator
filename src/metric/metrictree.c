@@ -408,7 +408,7 @@ static void metric_node_accumulate(metric_node *mnode, int8_t type, void *value)
 		if (mnode->type == DATATYPE_INT)
 		{
 			int64_t sum;
-			if (!__builtin_add_overflow(mnode->i, add, &sum))
+			if (!metric_add_overflow_i64(mnode->i, add, &sum))
 			{
 				mnode->i = sum;
 				return;
@@ -422,7 +422,7 @@ static void metric_node_accumulate(metric_node *mnode, int8_t type, void *value)
 			if (add >= 0)
 			{
 				uint64_t sum;
-				if (!__builtin_add_overflow(mnode->u, (uint64_t)add, &sum))
+				if (!metric_add_overflow_u64(mnode->u, (uint64_t)add, &sum))
 				{
 					mnode->u = sum;
 					return;
@@ -442,7 +442,7 @@ static void metric_node_accumulate(metric_node *mnode, int8_t type, void *value)
 		if (mnode->type == DATATYPE_UINT)
 		{
 			uint64_t sum;
-			if (!__builtin_add_overflow(mnode->u, add, &sum))
+			if (!metric_add_overflow_u64(mnode->u, add, &sum))
 			{
 				mnode->u = sum;
 				return;
@@ -456,7 +456,7 @@ static void metric_node_accumulate(metric_node *mnode, int8_t type, void *value)
 			if (mnode->i >= 0 && add <= (uint64_t)INT64_MAX)
 			{
 				int64_t sum;
-				if (!__builtin_add_overflow(mnode->i, (int64_t)add, &sum))
+				if (!metric_add_overflow_i64(mnode->i, (int64_t)add, &sum))
 				{
 					mnode->i = sum;
 					return;
