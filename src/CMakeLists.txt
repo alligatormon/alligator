@@ -753,6 +753,15 @@ if(ENABLE_BPF)
 		message(FATAL_ERROR "ENABLE_BPF requires Linux")
 	endif()
 	pkg_check_modules(LIBBPF REQUIRED libbpf)
+	# The collectors use libbpf >= 1.0 API (bpf_map__update_elem,
+	# bpf_program__set_autoattach, LIBBPF_OPTS). Ubuntu 22.04 ships 0.5.0, so say
+	# that explicitly instead of drowning in implicit-declaration errors.
+	if(LIBBPF_VERSION AND LIBBPF_VERSION VERSION_LESS "1.0")
+		message(FATAL_ERROR
+			"ENABLE_BPF requires libbpf >= 1.0, found ${LIBBPF_VERSION}. "
+			"Ubuntu 22.04 (jammy) ships libbpf 0.5.0: build with -DENABLE_BPF=OFF, "
+			"or install a newer libbpf.")
+	endif()
 	# Static libbpf.a from the system; libelf (+ zlib) from Conan elfutils/0.195.
 	# Shared /lib64/libbpf.so.1 is not linked.
 	find_library(LIBBPF_A NAMES libbpf.a PATHS ${LIBBPF_LIBRARY_DIRS} NO_DEFAULT_PATH)

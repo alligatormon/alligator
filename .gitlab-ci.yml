@@ -26,7 +26,7 @@ tests:
   script:
   - dnf -q install -y 'dnf-command(config-manager)'
   - dnf config-manager --set-enabled crb
-  - yum -q -y install git cmake make libtool rake python3-pip gcc gcc-c++ systemd-devel clang go rpm-build libvirt-devel smartmontools llvm perl-FindBin perl-Digest-SHA perl-IPC-Cmd libbpf-devel libbpf-static bpftool
+  - yum -q -y install git cmake make libtool rake python3-pip gcc gcc-c++ systemd-devel clang go rpm-build libvirt-devel smartmontools llvm curl perl-FindBin perl-Digest-SHA perl-IPC-Cmd libbpf-devel libbpf-static bpftool
   # libpq/17.7 builds with Meson, which exits on Python < 3.10. Stream 9's
   # /usr/bin/python3 is 3.9; expose 3.11 as PATH python3 only. dnf and the
   # pip-installed conan keep the platform interpreter via /usr/bin/python3.
@@ -36,6 +36,7 @@ tests:
   - update-smart-drivedb
   - git submodule sync --recursive
   - git submodule update --init --recursive
+  - sh misc/seed-conan-sources.sh
   - cd src
 
   - pip3 install -q conan==2.26.1
@@ -70,6 +71,7 @@ static-analyzer:
 
   - git submodule sync --recursive
   - git submodule update --init --recursive
+  - sh misc/seed-conan-sources.sh
   - cd src
 
   - pip3 install -q --break-system-packages conan==2.26.1
@@ -104,6 +106,7 @@ static-lint:
 
   - git submodule sync --recursive
   - git submodule update --init --recursive
+  - sh misc/seed-conan-sources.sh
   - cd src
 
   - pip3 install -q --break-system-packages conan==2.26.1
@@ -137,6 +140,7 @@ memcheck:
 
   - git submodule sync --recursive
   - git submodule update --init --recursive
+  - sh misc/seed-conan-sources.sh
   - cd src
 
   - pip3 install -q conan==2.26.1
@@ -189,13 +193,14 @@ deploy_centos7:
   - sed -i s/^mirrorlist=http/#mirrorlist=http/g /etc/yum.repos.d/*.repo
 
   - yum -q -y install epel-release https://acc.dl.osdn.jp/storage/g/c/cu/cutter/centos/cutter-release-1.3.0-1.noarch.rpm
-  - yum -q -y install git cmake3 make libtool rake python3-pip gcc gcc-c++ systemd-devel clang golang rpm-build perl-Digest-SHA perl-IPC-Cmd cutter libvirt-devel smartmontools
+  - yum -q -y install git cmake3 make libtool rake python3-pip gcc gcc-c++ systemd-devel clang curl golang rpm-build perl-Digest-SHA perl-IPC-Cmd cutter libvirt-devel smartmontools
   - cp misc/centos7/conanfile.py src/conanfile.py
   - update-smart-drivedb --no-verify
   - ln -s /usr/bin/cmake3 /usr/bin/cmake
   - ln -s /usr/bin/cpack3 /usr/bin/cpack
   - git submodule sync --recursive
   - git submodule update --init --recursive
+  - sh misc/seed-conan-sources.sh
   - cd src
 
   - cd external/libfyaml
@@ -227,7 +232,7 @@ deploy_centos9:
   script:
   - dnf -q install -y 'dnf-command(config-manager)'
   - dnf config-manager --set-enabled crb
-  - yum -q -y install git cmake make libtool rake python3-pip gcc gcc-c++ systemd-devel clang go rpm-build libvirt-devel smartmontools perl-FindBin perl-Digest-SHA perl-IPC-Cmd libbpf-devel libbpf-static bpftool
+  - yum -q -y install git cmake make libtool rake python3-pip gcc gcc-c++ systemd-devel clang curl go rpm-build libvirt-devel smartmontools perl-FindBin perl-Digest-SHA perl-IPC-Cmd libbpf-devel libbpf-static bpftool
   # libpq/17.7 builds with Meson, which exits on Python < 3.10. Stream 9's
   # /usr/bin/python3 is 3.9; expose 3.11 as PATH python3 only. dnf and the
   # pip-installed conan keep the platform interpreter via /usr/bin/python3.
@@ -237,6 +242,7 @@ deploy_centos9:
   - update-smart-drivedb
   - git submodule sync --recursive
   - git submodule update --init --recursive
+  - sh misc/seed-conan-sources.sh
   - cd src
 
   - pip3 install -q conan==2.26.1
@@ -262,10 +268,11 @@ deploy_centos10:
   script:
   - dnf -q install -y 'dnf-command(config-manager)'
   - dnf config-manager --set-enabled crb
-  - yum -q -y install git cmake make libtool rake python3-pip gcc gcc-c++ systemd-devel clang go rpm-build libvirt-devel smartmontools perl-FindBin perl-Digest-SHA perl-IPC-Cmd gnupg2 libbpf-devel libbpf-static bpftool
+  - yum -q -y install git cmake make libtool rake python3-pip gcc gcc-c++ systemd-devel clang curl go rpm-build libvirt-devel smartmontools perl-FindBin perl-Digest-SHA perl-IPC-Cmd gnupg2 libbpf-devel libbpf-static bpftool
   - update-smart-drivedb
   - git submodule sync --recursive
   - git submodule update --init --recursive
+  - sh misc/seed-conan-sources.sh
   - cd src
 
   - pip3 install -q conan==2.26.1
@@ -303,6 +310,7 @@ deploy_ubuntu1604:
   - cp misc/centos7/conanfile.py src/conanfile.py
   - git submodule sync --recursive
   - git submodule update --init --recursive
+  - sh misc/seed-conan-sources.sh
   - cd src
 
   - cd external/libfyaml
@@ -345,6 +353,7 @@ deploy_ubuntu2004:
   - update-smart-drivedb --no-verify
   - git submodule sync --recursive
   - git submodule update --init --recursive
+  - sh misc/seed-conan-sources.sh
   - cd src
 
   - pip3 install -q conan==2.26.1
@@ -378,8 +387,10 @@ deploy_ubuntu2204:
     TZ: Etc/UTC
   script:
   - apt-get update -qq
-  - apt-get -qq -y install git cmake make libtool rake python3-pip gcc g++ libsystemd-dev libudev-dev clang llvm golang-go curl libvirt-dev smartmontools libbpf-dev zlib1g-dev pkg-config
-  - sh misc/install-bpftool.sh
+  # jammy ships libbpf 0.5.0, while the eBPF collectors need libbpf >= 1.0
+  # (bpf_map__update_elem, bpf_program__set_autoattach, LIBBPF_OPTS): build
+  # this package without BPF, same as ubuntu 16.04/20.04.
+  - apt-get -qq -y install git cmake make libtool rake python3-pip gcc g++ libsystemd-dev libudev-dev clang llvm golang-go curl libvirt-dev smartmontools zlib1g-dev pkg-config
   - update-smart-drivedb
   - git submodule sync --recursive
   - git submodule update --init --recursive
@@ -387,19 +398,13 @@ deploy_ubuntu2204:
 
   - pip3 install -q conan==2.26.1
   - conan profile detect --force
-  # sourceware.org returns 403 to some CI addresses. Conan then refuses elfutils/0.195.
-  # Seed its source cache from the kernel.org mirror (sha256 is the recipe's).
-  - |
-    SHA=37629fdf7f1f3dc2818e138fca2b8094177d6c2d0f701d3bb650a561218dc026
-    CACHE="${CONAN_HOME:-$HOME/.conan2}/sources"
-    mkdir -p "$CACHE/s" "$CACHE/locks"
-    curl -fsSL -o "$CACHE/s/$SHA" https://mirrors.kernel.org/sourceware/elfutils/0.195/elfutils-0.195.tar.bz2
-    echo "$SHA  $CACHE/s/$SHA" | sha256sum -c -
-    echo "core.sources:download_cache=$CACHE" >> "${CONAN_HOME:-$HOME/.conan2}/global.conf"
-  - conan install . --build=missing
+  # Seed the Conan source cache with elfutils (sourceware 403) and flex
+  # (github hash mismatch through some proxies).
+  - sh ../misc/seed-conan-sources.sh
+  - conan install . --build=missing -o '&:bpf=False'
   - conan build external/
 
-  - cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=build/Release/generators/conan_toolchain.cmake -DCPACK_GENERATOR=DEB -DCMAKE_BUILD_TYPE=Release
+  - cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=build/Release/generators/conan_toolchain.cmake -DCPACK_GENERATOR=DEB -DCMAKE_BUILD_TYPE=Release -DENABLE_BPF=OFF
   - cmake --build build  --parallel 3
   - cd build
   - cpack -G DEB
@@ -426,15 +431,9 @@ deploy_ubuntu2404:
 
   - pip3 install -q --break-system-packages conan==2.26.1
   - conan profile detect --force
-  # sourceware.org returns 403 to some CI addresses. Conan then refuses elfutils/0.195.
-  # Seed its source cache from the kernel.org mirror (sha256 is the recipe's).
-  - |
-    SHA=37629fdf7f1f3dc2818e138fca2b8094177d6c2d0f701d3bb650a561218dc026
-    CACHE="${CONAN_HOME:-$HOME/.conan2}/sources"
-    mkdir -p "$CACHE/s" "$CACHE/locks"
-    curl -fsSL -o "$CACHE/s/$SHA" https://mirrors.kernel.org/sourceware/elfutils/0.195/elfutils-0.195.tar.bz2
-    echo "$SHA  $CACHE/s/$SHA" | sha256sum -c -
-    echo "core.sources:download_cache=$CACHE" >> "${CONAN_HOME:-$HOME/.conan2}/global.conf"
+  # Seed the Conan source cache with elfutils (sourceware 403) and flex
+  # (github hash mismatch through some proxies).
+  - sh ../misc/seed-conan-sources.sh
   - conan install . --build=missing
   - conan build external/
 
@@ -465,15 +464,9 @@ deploy_ubuntu2604:
 
   - pip3 install -q --break-system-packages conan==2.26.1
   - conan profile detect --force
-  # sourceware.org returns 403 to some CI addresses. Conan then refuses elfutils/0.195.
-  # Seed its source cache from the kernel.org mirror (sha256 is the recipe's).
-  - |
-    SHA=37629fdf7f1f3dc2818e138fca2b8094177d6c2d0f701d3bb650a561218dc026
-    CACHE="${CONAN_HOME:-$HOME/.conan2}/sources"
-    mkdir -p "$CACHE/s" "$CACHE/locks"
-    curl -fsSL -o "$CACHE/s/$SHA" https://mirrors.kernel.org/sourceware/elfutils/0.195/elfutils-0.195.tar.bz2
-    echo "$SHA  $CACHE/s/$SHA" | sha256sum -c -
-    echo "core.sources:download_cache=$CACHE" >> "${CONAN_HOME:-$HOME/.conan2}/global.conf"
+  # Seed the Conan source cache with elfutils (sourceware 403) and flex
+  # (github hash mismatch through some proxies).
+  - sh ../misc/seed-conan-sources.sh
   - conan install . --build=missing -pr:a=conan/profile.cmake4
   - conan build external/
 
@@ -512,6 +505,7 @@ deploy_debian11:
   - update-smart-drivedb
   - git submodule sync --recursive
   - git submodule update --init --recursive
+  - sh misc/seed-conan-sources.sh
   - cd src
 
   - pip3 install -q conan==2.26.1
@@ -554,15 +548,9 @@ deploy_debian12:
 
   - pip3 install -q --break-system-packages conan==2.26.1
   - conan profile detect --force
-  # sourceware.org returns 403 to some CI addresses. Conan then refuses elfutils/0.195.
-  # Seed its source cache from the kernel.org mirror (sha256 is the recipe's).
-  - |
-    SHA=37629fdf7f1f3dc2818e138fca2b8094177d6c2d0f701d3bb650a561218dc026
-    CACHE="${CONAN_HOME:-$HOME/.conan2}/sources"
-    mkdir -p "$CACHE/s" "$CACHE/locks"
-    curl -fsSL -o "$CACHE/s/$SHA" https://mirrors.kernel.org/sourceware/elfutils/0.195/elfutils-0.195.tar.bz2
-    echo "$SHA  $CACHE/s/$SHA" | sha256sum -c -
-    echo "core.sources:download_cache=$CACHE" >> "${CONAN_HOME:-$HOME/.conan2}/global.conf"
+  # Seed the Conan source cache with elfutils (sourceware 403) and flex
+  # (github hash mismatch through some proxies).
+  - sh ../misc/seed-conan-sources.sh
   - conan install . --build=missing
   - conan build external/
 

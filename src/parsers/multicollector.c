@@ -289,8 +289,10 @@ static int multicollector_parse_value_ts(const char *str, size_t size, uint64_t 
 			*cur = i + tlen;
 			return 0;
 		}
-		ts_ms && (*ts_ms = ts);
-		ts_set && (*ts_set = 1);
+		if (ts_ms)
+			*ts_ms = ts;
+		if (ts_set)
+			*ts_set = 1;
 		i += tlen;
 		i += strspn(str + i, " \t\r");
 	}

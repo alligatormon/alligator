@@ -1,22 +1,18 @@
 FROM ubuntu:24.04
 WORKDIR /build
 ADD ./ /build/
-# sourceware.org returns 403 to some CI addresses and Conan then refuses
-# elfutils/0.195. Seed its source cache from the kernel.org mirror; the sha256
-# below is the one from the Conan Center recipe.
+# sourceware.org returns 403 for elfutils and some proxies serve a
+# hash-mismatched flex tarball from github.com. Seed Conan's source cache from
+# working mirrors before installing dependencies.
 RUN apt update && apt -y install git cmake make libtool rake python3-pip gcc g++ libsystemd-dev libudev-dev clang llvm golang-go curl libvirt-dev smartmontools libbpf-dev zlib1g-dev pkg-config \
 	&& sh misc/install-bpftool.sh \
 	&& update-smart-drivedb \
 	&& git submodule sync --recursive \
 	&& git submodule update --init --recursive \
+	&& sh misc/seed-conan-sources.sh \
 	&& cd src \
 	&& pip3 install --break-system-packages conan==2.26.1 \
 	&& conan profile detect --force \
-	&& CONAN_CACHE="$HOME/.conan2/sources" \
-	&& mkdir -p "$CONAN_CACHE/s" "$CONAN_CACHE/locks" \
-	&& curl -fsSL -o "$CONAN_CACHE/s/37629fdf7f1f3dc2818e138fca2b8094177d6c2d0f701d3bb650a561218dc026" https://mirrors.kernel.org/sourceware/elfutils/0.195/elfutils-0.195.tar.bz2 \
-	&& echo "37629fdf7f1f3dc2818e138fca2b8094177d6c2d0f701d3bb650a561218dc026  $CONAN_CACHE/s/37629fdf7f1f3dc2818e138fca2b8094177d6c2d0f701d3bb650a561218dc026" | sha256sum -c - \
-	&& echo "core.sources:download_cache=$CONAN_CACHE" >> "$HOME/.conan2/global.conf" \
 	&& conan install . --build=missing -c tools.cmake.cmaketoolchain:extra_variables='{"CMAKE_POLICY_VERSION_MINIMUM":"3.5"}' \
 	&& conan build external/ \
 	&& cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=build/Release/generators/conan_toolchain.cmake -DCMAKE_BUILD_TYPE=Release \
