@@ -491,7 +491,7 @@ static void metric_dump_namespace(void *funcarg, void *arg)
 		return;
 
 	metric_dump_filter *filter = metric_dump_filter_build(ns);
-	pthread_rwlock_rdlock(ns->metrictree->rwlock);
+	metrictree_rdlock(ns->metrictree);
 	if (ns->metrictree->root)
 		metric_dump_node(ns->metrictree->root, ns->key, out, filter);
 	/* Family type/HELP metadata is restored after the series so the
@@ -501,7 +501,7 @@ static void metric_dump_namespace(void *funcarg, void *arg)
 		metric_dump_family_ctx fctx = { out, ns->key };
 		alligator_ht_foreach_arg(ns->metric_families, metric_dump_family_row, &fctx);
 	}
-	pthread_rwlock_unlock(ns->metrictree->rwlock);
+	metrictree_unlock(ns->metrictree);
 	metric_dump_filter_free(filter);
 }
 

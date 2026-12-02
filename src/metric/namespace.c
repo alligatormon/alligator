@@ -42,7 +42,7 @@ void namespace_metric_family_set(char *namespace, context_arg *carg, const char 
 	if (!ns || !ns->metric_families || !ns->metrictree || !ns->metrictree->rwlock)
 		return;
 
-	pthread_rwlock_wrlock(ns->metrictree->rwlock);
+	metrictree_wrlock(ns->metrictree);
 	uint32_t key_hash = tommy_strhash_u32(0, metric_name);
 	metric_family_metadata *meta = alligator_ht_search_nolock(ns->metric_families, metric_family_metadata_compare, metric_name, key_hash);
 	if (!meta)
@@ -69,7 +69,7 @@ void namespace_metric_family_set(char *namespace, context_arg *carg, const char 
 			}
 		}
 	}
-	pthread_rwlock_unlock(ns->metrictree->rwlock);
+	metrictree_unlock(ns->metrictree);
 }
 
 static int prom_family_ends_with(const char *name, const char *suffix, size_t *base_len)

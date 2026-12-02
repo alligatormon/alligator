@@ -471,7 +471,7 @@ void expire_purge(uint64_t key, char *namespace, namespace_struct *ns)
 	advanced = 0;
 
 	/* Lock order everywhere is metric tree then expire tree. */
-	pthread_rwlock_wrlock(tree->rwlock);
+	metrictree_wrlock(tree);
 	pthread_rwlock_wrlock(expiretree->rwlock);
 
 	start = setrtime();
@@ -519,7 +519,7 @@ void expire_purge(uint64_t key, char *namespace, namespace_struct *ns)
 	} while (drain_all && tree->count > 0 && guard > 0);
 
 	pthread_rwlock_unlock(expiretree->rwlock);
-	pthread_rwlock_unlock(tree->rwlock);
+	metrictree_unlock(tree);
 
 	end = setrtime();
 	{

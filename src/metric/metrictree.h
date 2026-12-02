@@ -195,6 +195,17 @@ typedef struct query_struct {
 
 
 //void metric_add_labels5(char *name, void* value, int8_t type, char *namespace, char *name1, char *key1, char *name2, char *key2, char *name3, char *key3, char *name4, char *key4, char *name5, char *key5);
+/* Thread-local nest around tree->rwlock. ALL metrictree tree->rwlock
+   acquire/release MUST go through metrictree_rdlock / wrlock / unlock so
+   the TLS nest stays accurate. Direct pthread_rwlock_* on a metrictree
+   desyncs the nest and breaks the deadlock guard: logging must not
+   metric_update while this thread holds any metrictree lock (rdlock
+   cannot upgrade to wrlock). metrictree_lock_held() is that nest. */
+void metrictree_rdlock(metric_tree *tree);
+void metrictree_wrlock(metric_tree *tree);
+void metrictree_unlock(metric_tree *tree);
+int metrictree_lock_held(void);
+
 int metric_delete (metric_tree *tree, labels_t *labels, struct expire_tree *expiretree);
 /* Caller holds both the metric tree and the expire tree write locks. */
 int metric_delete_locked (metric_tree *tree, labels_t *labels, struct expire_tree *expiretree);

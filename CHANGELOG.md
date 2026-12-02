@@ -2,6 +2,15 @@ Changelog
 
 ## 3.0.1
 
+- **metrictree / logging:** OTLP (and any) metric-tree serialize no longer
+  self-deadlocks when a name transform logs at INFO. Serialize holds the tree
+  `rwlock` for read; `metricstransform` logging then accounted the write via
+  `metric_update`, which takes a write lock on the same tree. A thread cannot
+  upgrade rdlock→wrlock, so the event loop hung in `futex_wait` after the first
+  `metricstransform: metric name …` line. A thread-local nest now records every
+  metrictree `rwlock` hold; `log_channel_account` returns before `metric_update_*`
+  when the lock is already held. The log line is still written.
+
 - **aerospike:** namespace-scoped metrics are exported again. Current servers answer
   `namespaces` with `namespaces\t<name>\n` and `namespace/<name>` with
   `k=v;k=v\n`, i.e. without a trailing `;` after the last element. The 3.0.0 list

@@ -379,9 +379,9 @@ int pushgateway_delete(const char *uri, size_t uri_size, context_arg *carg)
 	}
 
 	pg_delete_list list = {0};
-	pthread_rwlock_rdlock(tree->rwlock);
+	metrictree_rdlock(tree);
 	pg_delete_collect_node(tree->root, tree->sort_plan, query, labels_count, &list);
-	pthread_rwlock_unlock(tree->rwlock);
+	metrictree_unlock(tree);
 	labels_head_free(query);
 
 	int status = list.oom ? 500 : 202;

@@ -3787,6 +3787,78 @@ static void test_serializer_otlp_format(void)
     query_context_free(mqc);
 }
 
+/* Without the metrictree nest / log_channel_account skip this hangs forever:
+   serialize holds tree rdlock, metric_name_transform logs at INFO, wrlog
+   accounts via metric_update, which wrlocks the same tree. */
+static void test_serialize_name_transform_no_self_deadlock(void)
+{
+    int saved_log = ac->log_level;
+    context_arg *saved_system_carg = ac->system_carg;
+    action_node an = {0};
+    int64_t v = 1;
+    metric_query_context *mqc;
+    string *body;
+
+    ac->system_carg = calloc(1, sizeof(*ac->system_carg));
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, ac->system_carg);
+    ac->log_level = L_INFO;
+
+    metric_add_labels("ut_lock_otlp_xform", &v, DATATYPE_INT, NULL, "job", "alligator");
+
+    an.metric_name_transform_pattern = "^(.*)$";
+    an.metric_name_transform_replacement = "CI.$1";
+
+    mqc = promql_parser(NULL, "ut_lock_otlp_xform", strlen("ut_lock_otlp_xform"));
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, mqc);
+    body = metric_query_deserialize(2048, mqc, METRIC_SERIALIZER_OTLP_PROTOBUF, ';', NULL, NULL, NULL, NULL, &an);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, body);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, body->l > 0);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(body->s, "CI.ut_lock_otlp_xform") != NULL);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, metrictree_lock_held());
+    string_free(body);
+    query_context_free(mqc);
+
+    if (an.metric_name_transform_compiled)
+        pcre_free(an.metric_name_transform_compiled);
+    free(ac->system_carg);
+    ac->system_carg = saved_system_carg;
+    ac->log_level = saved_log;
+}
+
+/* Same deadlock class via the scrape/build path: metric_str_build holds
+   tree rdlock while OPENMETRICS name transform logs at INFO. */
+static void test_metric_str_build_name_transform_no_self_deadlock(void)
+{
+    int saved_log = ac->log_level;
+    context_arg *saved_system_carg = ac->system_carg;
+    context_arg carg = {0};
+    int64_t v = 1;
+    string *om;
+
+    ac->system_carg = calloc(1, sizeof(*ac->system_carg));
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, ac->system_carg);
+    ac->log_level = L_INFO;
+
+    metric_add_labels("ut_lock_om_xform", &v, DATATYPE_INT, NULL, "job", "alligator");
+
+    carg.metric_name_transform_pattern = "^(.*)$";
+    carg.metric_name_transform_replacement = "CI.$1";
+
+    om = string_new();
+    metric_str_build(NULL, om, 1, &carg);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, om->s);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, om->l > 0);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(om->s, "CI.ut_lock_om_xform") != NULL);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, metrictree_lock_held());
+    string_free(om);
+
+    if (carg.metric_name_transform_compiled)
+        pcre_free(carg.metric_name_transform_compiled);
+    free(ac->system_carg);
+    ac->system_carg = saved_system_carg;
+    ac->log_level = saved_log;
+}
+
 static void test_otlp_grpc_frame_and_http2(void)
 {
     const char proto[] = "pbbody";
@@ -5570,6 +5642,8 @@ static void run_helpers_and_events_suites(void)
     test_serializer_influx_format();
     test_serializer_statsd_format();
     test_serializer_otlp_format();
+    test_serialize_name_transform_no_self_deadlock();
+    test_metric_str_build_name_transform_no_self_deadlock();
     test_otlp_grpc_frame_and_http2();
     test_serializer_carbon2_format();
     test_serializer_dogstatsd_format();

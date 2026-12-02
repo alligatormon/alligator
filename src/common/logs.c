@@ -514,13 +514,16 @@ void log_channel_account(const log_channel *ch, const char *kind, const char *re
 	int saved_carg_level;
 	int saved_ac_level;
 
-	if (!ac || !ac->system_carg || !result || busy)
+	/* busy: metric_update may carglog(TRACE); wrlog would account again.
+	   metrictree_lock_held: serialize holds tree rdlock; accounting would
+	   wrlock the same tree (rdlock→wrlock self-deadlock). The log line is
+	   already written; only skip the metric_update_* side effect. */
+	if (!ac || !ac->system_carg || !result || busy || metrictree_lock_held())
 		return;
 	if (!kind || !kind[0])
 		kind = "unknown";
 	cname = (ch && ch->name && ch->name[0]) ? ch->name : "default";
 
-	/* metric_update may carglog(TRACE); wrlog would account again → recurse. */
 	busy = 1;
 	saved_carg_level = ac->system_carg->log_level;
 	saved_ac_level = ac->log_level;

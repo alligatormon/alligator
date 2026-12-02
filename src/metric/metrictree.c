@@ -14,6 +14,34 @@
 #include <pcre.h>
 //#define EXPIRE_DEFAULT_SECONDS 300
 
+/* Nest covers every metrictree rwlock hold on this thread. log_channel_account
+   skips metric_update while nest > 0 so serialize cannot wrlock the same tree. */
+static __thread int metrictree_lock_nest;
+
+void metrictree_rdlock(metric_tree *tree)
+{
+	++metrictree_lock_nest;
+	pthread_rwlock_rdlock(tree->rwlock);
+}
+
+void metrictree_wrlock(metric_tree *tree)
+{
+	++metrictree_lock_nest;
+	pthread_rwlock_wrlock(tree->rwlock);
+}
+
+void metrictree_unlock(metric_tree *tree)
+{
+	pthread_rwlock_unlock(tree->rwlock);
+	if (metrictree_lock_nest > 0)
+		--metrictree_lock_nest;
+}
+
+int metrictree_lock_held(void)
+{
+	return metrictree_lock_nest > 0;
+}
+
 int is_red ( metric_node *node )
 {
 	return node != NULL && node->color == RED;
@@ -162,9 +190,9 @@ static metric_node *metric_insert_locked(metric_tree *tree, labels_t *labels, in
 
 metric_node* metric_insert (metric_tree *tree, labels_t *labels, int8_t type, void* value, expire_tree *expiretree, int64_t ttl)
 {
-	pthread_rwlock_wrlock(tree->rwlock);
+	metrictree_wrlock(tree);
 	metric_node *ret = metric_insert_locked(tree, labels, type, value, expiretree, ttl, 0, 0);
-	pthread_rwlock_unlock(tree->rwlock);
+	metrictree_unlock(tree);
 	return ret;
 }
 
@@ -173,14 +201,14 @@ metric_node *metric_upsert_ts(metric_tree *tree, labels_t *labels, int8_t type, 
 	/* Hold the write lock from the lookup through the value/expire update.
 	   expire_purge frees the node; a find that drops the lock first leaves
 	   metric_set/metric_gset writing a freed metric back into the expire tree. */
-	pthread_rwlock_wrlock(tree->rwlock);
+	metrictree_wrlock(tree);
 	metric_node *mnode = metric_find_locked(tree, labels);
 	if (mnode)
 	{
 		int applied = add
 			? metric_gset_ts(mnode, type, value, expiretree, ttl, sample_ts_ms, sample_ts_set)
 			: metric_set_ts(mnode, type, value, expiretree, ttl, sample_ts_ms, sample_ts_set);
-		pthread_rwlock_unlock(tree->rwlock);
+		metrictree_unlock(tree);
 		labels_head_free(labels);
 		/* Out-of-order sample: value not applied, report rejection. */
 		return applied ? mnode : NULL;
@@ -188,13 +216,13 @@ metric_node *metric_upsert_ts(metric_tree *tree, labels_t *labels, int8_t type, 
 
 	if (!bypass_max_series && ns && ns->max_series > 0 && tree->count >= (int64_t)ns->max_series) {
 		__atomic_fetch_add(&ns->series_dropped, 1, __ATOMIC_RELAXED);
-		pthread_rwlock_unlock(tree->rwlock);
+		metrictree_unlock(tree);
 		labels_head_free(labels);
 		return NULL;
 	}
 
 	mnode = metric_insert_locked(tree, labels, type, value, expiretree, ttl, sample_ts_ms, sample_ts_set);
-	pthread_rwlock_unlock(tree->rwlock);
+	metrictree_unlock(tree);
 	return mnode;
 }
 
@@ -338,9 +366,9 @@ static int metric_delete_inner (metric_tree *tree, labels_t *labels, expire_tree
 
 int metric_delete (metric_tree *tree, labels_t *labels, expire_tree *expiretree)
 {
-	pthread_rwlock_wrlock(tree->rwlock);
+	metrictree_wrlock(tree);
 	int ret = metric_delete_inner(tree, labels, expiretree, 0);
-	pthread_rwlock_unlock(tree->rwlock);
+	metrictree_unlock(tree);
 	return ret;
 }
 
@@ -528,10 +556,10 @@ void metrictree_show(metric_node *x)
 
 void metric_show ( metric_tree *tree )
 {
-	pthread_rwlock_rdlock(tree->rwlock);
+	metrictree_rdlock(tree);
 	if ( tree && tree->root )
 		metrictree_show(tree->root);
-	pthread_rwlock_unlock(tree->rwlock);
+	metrictree_unlock(tree);
 }
 
 
@@ -563,9 +591,9 @@ void metric_build (char *namespace, string *s)
 
 	if ( tree && tree->root )
 	{
-		pthread_rwlock_rdlock(tree->rwlock);
+		metrictree_rdlock(tree);
 		metrictree_build(tree->root, -1, s);
-		pthread_rwlock_unlock(tree->rwlock);
+		metrictree_unlock(tree);
 	}
 }
 
@@ -730,7 +758,7 @@ void metric_str_build (char *namespace, string *str, int openmetrics, context_ar
 
 	if (tree && tree->root)
 	{
-		pthread_rwlock_rdlock(tree->rwlock);
+		metrictree_rdlock(tree);
 		if (carg_has_scrape_transforms(carg))
 		{
 			action_node an_stack;
@@ -764,7 +792,7 @@ void metric_str_build (char *namespace, string *str, int openmetrics, context_ar
 		string_cat(str, "alligator_metrics_exposed_total ", 32);
 		string_int(str, (tree->count + 1));
 		string_cat(str, "\n", 1);
-		pthread_rwlock_unlock(tree->rwlock);
+		metrictree_unlock(tree);
 	}
 }
 
@@ -843,12 +871,12 @@ void metrictree_gen_scan(metric_node *x, sortplan* sort_plan, labels_t* labels, 
 
 void metrictree_gen(metric_tree *tree, labels_t* labels, string *groupkey, alligator_ht *hash, size_t labels_count, double opval, metric_query_context *mqc)
 {
-	pthread_rwlock_rdlock(tree->rwlock);
+	metrictree_rdlock(tree);
 	if (metrictree_query_uses_regex(mqc))
 	{
 		if (!mqc->name_re_invalid)
 			metrictree_gen_scan(tree->root, tree->sort_plan, labels, groupkey, hash, labels_count, opval, mqc);
-		pthread_rwlock_unlock(tree->rwlock);
+		metrictree_unlock(tree);
 		return;
 	}
 
@@ -869,7 +897,7 @@ void metrictree_gen(metric_tree *tree, labels_t* labels, string *groupkey, allig
 			break;
 		}
 	}
-	pthread_rwlock_unlock(tree->rwlock);
+	metrictree_unlock(tree);
 }
 
 void metrictree_serialize_query_node(metric_node *x, sortplan *sort_plan, labels_t* labels, string *groupkey, serializer_context *sc, size_t labels_count, metric_query_context *mqc)
@@ -936,12 +964,12 @@ void metrictree_serialize_query_node(metric_node *x, sortplan *sort_plan, labels
 
 void metrictree_serialize_query(metric_tree *tree, labels_t* labels, string *groupkey, serializer_context *sc, size_t labels_count, metric_query_context *mqc)
 {
-	pthread_rwlock_rdlock(tree->rwlock);
+	metrictree_rdlock(tree);
 	if (metrictree_query_uses_regex(mqc))
 	{
 		if (!mqc->name_re_invalid)
 			metrictree_serialize_query_node(tree->root, tree->sort_plan, labels, groupkey, sc, labels_count, mqc);
-		pthread_rwlock_unlock(tree->rwlock);
+		metrictree_unlock(tree);
 		return;
 	}
 
@@ -962,7 +990,7 @@ void metrictree_serialize_query(metric_tree *tree, labels_t* labels, string *gro
 			break;
 		}
 	}
-	pthread_rwlock_unlock(tree->rwlock);
+	metrictree_unlock(tree);
 }
 
 metric_node* metric_find ( metric_tree *tree, labels_t* labels )
@@ -970,7 +998,7 @@ metric_node* metric_find ( metric_tree *tree, labels_t* labels )
 	if ( !tree || !(tree->root) )
 		return NULL;
 
-	pthread_rwlock_rdlock(tree->rwlock);
+	metrictree_rdlock(tree);
 	metric_node *x = tree->root;
 	while ( x )
 	{
@@ -981,16 +1009,16 @@ metric_node* metric_find ( metric_tree *tree, labels_t* labels )
 			x = x->child[RIGHT];
 		else if ( !rc1 )
 		{
-			pthread_rwlock_unlock(tree->rwlock);
+			metrictree_unlock(tree);
 			return x;
 		}
 		else
 		{
-			pthread_rwlock_unlock(tree->rwlock);
+			metrictree_unlock(tree);
 			return NULL;
 		}
 	}
-	pthread_rwlock_unlock(tree->rwlock);
+	metrictree_unlock(tree);
 	return NULL;
 }
 
@@ -1009,10 +1037,10 @@ void metrictree_free(metric_node *x)
 
 void metric_free ( metric_tree *tree )
 {
-	pthread_rwlock_wrlock(tree->rwlock);
+	metrictree_wrlock(tree);
 	if ( tree && tree->root )
 		metrictree_free(tree->root);
-	pthread_rwlock_unlock(tree->rwlock);
+	metrictree_unlock(tree);
 }
 
 int64_t metric_get_int(void *value, int8_t type)
