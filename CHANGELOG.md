@@ -2,6 +2,11 @@ Changelog
 
 ## 3.0.1
 
+- **system / wireguard:** WireGuard metrics are no longer collected under
+  `network`. Enable them explicitly with `system { wireguard; }`. The genetlink
+  `WG_CMD_GET_DEVICE` dump autoloads the kernel `wireguard` module, so the
+  collector is opt-in like `wifi` / `ethtool`.
+
 - **metrictree / logging:** OTLP (and any) metric-tree serialize no longer
   self-deadlocks when a name transform logs at INFO. Serialize holds the tree
   `rwlock` for read; `metricstransform` logging then accounted the write via

@@ -10,6 +10,8 @@ system {
     disk;
     network;
     ethtool;
+    wifi;
+    wireguard;
     nfs;
     zfs;
     interrupts;
@@ -208,8 +210,6 @@ From `network` scrape:
 - `ipvs_stat_total{stat}` — when `/proc/net/ip_vs_stats` exists
 - `network_stat_total{proto,stat}` from `/proc/net/snmp6` (`Ip6`, `Icmp6`, `Udp6`, `UdpLite6`)
 - `synproxy_stat_total{stat}` — `/proc/net/stat/synproxy` (hex counters)
-- `wireguard_device_listen_port{device}`, `wireguard_device_peers{device}`
-- `wireguard_peer_rx_bytes{device,public_key}`, `wireguard_peer_tx_bytes{device,public_key}`, `wireguard_peer_last_handshake_seconds{device,public_key}` — Generic Netlink `WG_CMD_GET_DEVICE`, or a test dump at `$procfs/net/wireguard_dump`
 
 Slow scrape (`network`): `infiniband_stat_total{device,port,stat}`, `fibrechannel_stat_total{host,stat}` when sysfs classes exist.
 
@@ -250,6 +250,21 @@ Slow scrape collects (skips `lo` and `veth*`):
 - `ethtool_driver_stat_total{ifname,stat}` — driver-defined counters (`ethtool -S` / node_exporter `node_ethtool_*`) via classic `SIOCETHTOOL` (`ETHTOOL_GSTRINGS` + `ETHTOOL_GSTATS`). Cap 512 keys per iface.
 
 Note: genetlink `STATS_GET` is **not** a reimplementation of ioctl `ETHTOOL_GSTATS`; both paths are collected when `ethtool` is enabled. On NICs like igb/ixgbe expect hundreds–thousands of series (per-queue / VEB / TC counters).
+
+
+## wireguard
+Opt-in WireGuard device/peer statistics. Not enabled by `network`.
+
+```
+system {
+    wireguard;
+}
+```
+
+Querying Generic Netlink `WG_CMD_GET_DEVICE` causes the kernel to autoload the `wireguard` module, so this collector is separate from `network`. Live path: genetlink family `wireguard`. Tests / fixtures: `$procfs/net/wireguard_dump`.
+
+- `wireguard_device_listen_port{device}`, `wireguard_device_peers{device}`
+- `wireguard_peer_rx_bytes{device,public_key}`, `wireguard_peer_tx_bytes{device,public_key}`, `wireguard_peer_last_handshake_seconds{device,public_key}`
 
 
 ## wifi

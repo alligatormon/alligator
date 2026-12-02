@@ -398,6 +398,15 @@ void test_wifi_config_enable(void)
 	ac->system_wifi = saved;
 }
 
+void test_wireguard_config_enable(void)
+{
+	int saved = ac->system_wireguard;
+	ac->system_wireguard = 0;
+	http_api_v1(NULL, NULL, "{ \"system\": { \"wireguard\": {} } }");
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, ac->system_wireguard);
+	ac->system_wireguard = saved;
+}
+
 void test_zfs_config_enable(void)
 {
 	int saved = ac->system_zfs;
@@ -819,6 +828,24 @@ static int ut_metric_exists(const char *query, const char *metric_name)
 	return found;
 }
 
+#ifdef __linux__
+/* network alone must not scrape WireGuard even when $procfs/net/wireguard_dump exists. */
+void test_wireguard_skipped_under_network_only(void)
+{
+	int saved_wg = ac->system_wireguard;
+	int saved_net = ac->system_network;
+
+	ac->system_network = 1;
+	ac->system_wireguard = 0;
+	get_system_metrics();
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+		ut_metric_exists("wireguard_device_listen_port{device=\"wg0\"}",
+			"wireguard_device_listen_port"));
+	ac->system_wireguard = saved_wg;
+	ac->system_network = saved_net;
+}
+#endif
+
 void test_smbios_processor_socket_labels(void)
 {
 	uint8_t rec1[256];
@@ -938,6 +965,7 @@ void system_test(char *binary) {
 	test_macos_gpu_config_enable();
 	test_nfs_config_enable();
 	test_wifi_config_enable();
+	test_wireguard_config_enable();
 	test_zfs_config_enable();
 	test_cadvisor_parsers();
 	test_perf_events_memory_bandwidth_config();
@@ -979,6 +1007,10 @@ void system_test(char *binary) {
     snprintf(ac->system_usrdir, PATH_MAX, "%s/usr", mockroot);
     snprintf(ac->system_etcdir, PATH_MAX, "%s/etc", mockroot);
 
+#ifdef __linux__
+	test_wireguard_skipped_under_network_only();
+#endif
+
     amdgpu_scrape();
 #ifdef __APPLE__
     macos_gpu_scrape();
@@ -992,6 +1024,7 @@ void system_test(char *binary) {
         \"network\": {},\
         \"nfs\": {},\
         \"wifi\": {},\
+        \"wireguard\": {},\
         \"zfs\": {},\
         \"cadvisor\": {},\
         \"cpuavg\": {\

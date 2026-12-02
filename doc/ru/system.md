@@ -11,6 +11,9 @@ system {
     base;
     disk;
     network;
+    ethtool;
+    wifi;
+    wireguard;
     nfs;
     zfs;
     process [nginx] [bash] [/[bash]*/];
@@ -180,6 +183,21 @@ system {
 Качество WEXT остаётся в `wireless_*` при `network`. В режиме AP cardinality растёт с числом клиентов (cap 256 станций на iface). Тестовый dump: `{procfs}/net/nl80211_dump`.
 
 
+## wireguard
+Опциональная статистика WireGuard устройств/peers. Не включается через `network`.
+
+```
+system {
+    wireguard;
+}
+```
+
+Запрос Generic Netlink `WG_CMD_GET_DEVICE` заставляет ядро автозагрузить модуль `wireguard`, поэтому коллектор вынесен из `network`. Live path: genetlink family `wireguard`. Тестовый dump: `$procfs/net/wireguard_dump`.
+
+- `wireguard_device_listen_port{device}`, `wireguard_device_peers{device}`
+- `wireguard_peer_rx_bytes{device,public_key}` / `wireguard_peer_tx_bytes{device,public_key}` / `wireguard_peer_last_handshake_seconds{device,public_key}`
+
+
 ## ethtool
 Опциональная статистика NIC (высокая кардинальность — не через `network`):
 
@@ -198,8 +216,6 @@ system {
 - `bonding_lacp{master,stat}` — `mode`, `ad_num_ports`, `ad_actor_key`, `ad_partner_key`, `ad_aggregator`
 - `network_stat_total{proto,stat}` из `/proc/net/snmp6`
 - `synproxy_stat_total{stat}` — `/proc/net/stat/synproxy`
-- `wireguard_device_listen_port{device}`, `wireguard_device_peers{device}`
-- `wireguard_peer_rx_bytes` / `wireguard_peer_tx_bytes` / `wireguard_peer_last_handshake_seconds` — Generic Netlink `WG_CMD_GET_DEVICE`
 - `wireless_quality{ifname,type}` / `wireless_discarded_total{ifname,type}` — `/proc/net/wireless` (WEXT; нет файла — skip). Трафик интерфейса остаётся в `if_receive_*_total` / `if_transmit_*_total`. SSID/bitrate/RSSI станций — опциональный [`wifi`](#wifi) (nl80211).
 
 `if_receive_*_total`, `if_transmit_*_total`, `if_speed_bytes` и `link_status` пропускают интерфейсы, чьё имя начинается с `veth` (эфемерные пары Docker/LXC). Тот же skip по префиксу применяется к `interface_address` из `base`. Другие имена, случайно начинающиеся с `veth` (например `vethernet`), тоже пропускаются. `if_speed_bytes` — скорость линка в байтах в секунду (на Linux Mbps из sysfs/IFLA переводятся; на macOS/FreeBSD — из `ifi_baudrate` bit/s).

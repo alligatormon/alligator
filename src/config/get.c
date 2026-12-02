@@ -1731,6 +1731,11 @@ void system_config_get(json_t *dst)
 		json_array_object_insert(system, "wifi", ctxsys);
 	}
 
+	if (ac->system_wireguard) {
+		json_t *ctxsys = json_object();
+		json_array_object_insert(system, "wireguard", ctxsys);
+	}
+
 	if (ac->system_zfs) {
 		json_t *ctxsys = json_object();
 		json_array_object_insert(system, "zfs", ctxsys);

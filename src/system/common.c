@@ -482,6 +482,7 @@ void system_initialize()
 	ac->system_ethtool = 0;
 	ac->system_nfs = 0;
 	ac->system_wifi = 0;
+	ac->system_wireguard = 0;
 	ac->system_zfs = 0;
 	ac->system_disk = 0;
 	ac->system_process = 0;

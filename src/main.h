@@ -215,6 +215,7 @@ typedef struct aconf
 	int system_ethtool;
 	int system_nfs;
 	int system_wifi;
+	int system_wireguard;
 	int system_zfs;
 	int system_process;
 	int system_smart;

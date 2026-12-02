@@ -155,6 +155,9 @@ There is no CLI flag to dump configuration; `-l` sets log level only.
     "base": {},
     "disk": {},
     "network": {},
+    "ethtool": {},
+    "wifi": {},
+    "wireguard": {},
     "process": [
       "[nginx]",
       "[bash]",

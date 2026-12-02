@@ -2570,7 +2570,6 @@ void get_system_metrics()
 		get_ipvs_stats();
 		get_snmp6_stats();
 		get_synproxy_stats();
-		get_wireguard_stats();
 		get_wireless_stats();
 
 		interface_stats();
@@ -2599,6 +2598,9 @@ void get_system_metrics()
 
 	if (ac->system_wifi)
 		get_wifi_stats();
+
+	if (ac->system_wireguard)
+		get_wireguard_stats();
 
 	if (ac->system_zfs)
 		get_zfs_stats();

@@ -6653,6 +6653,7 @@ void test_config_get_system_flags_runtime_paths()
     uint8_t saved_macos_gpu = ac->system_macos_gpu;
     uint8_t saved_nfs = ac->system_nfs;
     uint8_t saved_wifi = ac->system_wifi;
+    uint8_t saved_wireguard = ac->system_wireguard;
     uint8_t saved_zfs = ac->system_zfs;
     uint8_t saved_interrupts = ac->system_interrupts;
     uint8_t saved_memory = ac->system_memory;
@@ -6680,6 +6681,7 @@ void test_config_get_system_flags_runtime_paths()
     ac->system_macos_gpu = 1;
     ac->system_nfs = 1;
     ac->system_wifi = 1;
+    ac->system_wireguard = 1;
     ac->system_zfs = 1;
     ac->system_interrupts = 1;
     ac->system_memory = 1;
@@ -6709,6 +6711,7 @@ void test_config_get_system_flags_runtime_paths()
     assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, json_object_get(system, "macos_gpu"));
     assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, json_object_get(system, "nfs"));
     assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, json_object_get(system, "wifi"));
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, json_object_get(system, "wireguard"));
     assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, json_object_get(system, "zfs"));
     json_decref(root);
 
@@ -6729,6 +6732,7 @@ void test_config_get_system_flags_runtime_paths()
     ac->system_macos_gpu = saved_macos_gpu;
     ac->system_nfs = saved_nfs;
     ac->system_wifi = saved_wifi;
+    ac->system_wireguard = saved_wireguard;
     ac->system_zfs = saved_zfs;
     ac->system_interrupts = saved_interrupts;
     ac->system_memory = saved_memory;

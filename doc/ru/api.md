@@ -151,6 +151,9 @@ curl -s http://127.0.0.1:1111/conf
     "base": {},
     "disk": {},
     "network": {},
+    "ethtool": {},
+    "wifi": {},
+    "wireguard": {},
     "process": [
       "[nginx]",
       "[bash]",

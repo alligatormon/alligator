@@ -1378,6 +1378,8 @@ void http_api_v1(string *response, http_reply_data* http_data, const char *confi
 							ac->system_nfs = enkey;
 						else if (!strcmp(system_key, "wifi"))
 							ac->system_wifi = enkey;
+						else if (!strcmp(system_key, "wireguard"))
+							ac->system_wireguard = enkey;
 						else if (!strcmp(system_key, "zfs"))
 							ac->system_zfs = enkey;
 						else if (!strcmp(system_key, "smart"))

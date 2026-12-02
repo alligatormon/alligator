@@ -10,7 +10,6 @@ void get_arp_stats(void);
 void get_ipvs_stats(void);
 void get_snmp6_stats(void);
 void get_synproxy_stats(void);
-void get_wireguard_stats(void);
 void get_wireless_stats(void);
 
 #endif
