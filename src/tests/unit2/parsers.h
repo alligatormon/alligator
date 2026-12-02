@@ -2138,6 +2138,62 @@ void api_test_parser_aerospike()
     metric_test_run(CMP_EQUAL, "aerospike_objects", "aerospike_objects", 42);
     metric_test_run(CMP_EQUAL, "aerospike_client", "aerospike_client", 5);
 
+    /* Current Aerospike servers terminate the namespace list with '\n' and
+     * do not append a trailing ';'. A single namespace therefore has no
+     * separator at all; 3.0.0 required one and dropped every namespace-scoped
+     * metric (client/query/migrate/scan/... plus the objects namespace split). */
+    char ns_list_one[] = "\2\1\0\0\0\0\0\21namespaces\tcache\n";
+    char ns_list_two[] = "\2\1\0\0\0\0\0\26namespaces\tcache;test\n";
+    char ns_list_two_semi[] = "\2\1\0\0\0\0\0\27namespaces\tcache;test;\n";
+    char ns_list_empty[] = "\2\1\0\0\0\0\0\14namespaces\t\n";
+    size_t ns_cursor = 0;
+    size_t ns_len = 0;
+    char *ns_name = aerospike_namespace_list_next(ns_list_one, sizeof(ns_list_one) - 1, &ns_cursor, &ns_len);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, ns_name);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 5, (int)ns_len);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, strncmp(ns_name, "cache", ns_len));
+    assert_ptr_null(__FILE__, __FUNCTION__, __LINE__, aerospike_namespace_list_next(ns_list_one, sizeof(ns_list_one) - 1, &ns_cursor, &ns_len));
+
+    ns_cursor = 0;
+    ns_name = aerospike_namespace_list_next(ns_list_two, sizeof(ns_list_two) - 1, &ns_cursor, &ns_len);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, ns_name);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 5, (int)ns_len);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, strncmp(ns_name, "cache", ns_len));
+    ns_name = aerospike_namespace_list_next(ns_list_two, sizeof(ns_list_two) - 1, &ns_cursor, &ns_len);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, ns_name);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 4, (int)ns_len);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, strncmp(ns_name, "test", ns_len));
+    assert_ptr_null(__FILE__, __FUNCTION__, __LINE__, aerospike_namespace_list_next(ns_list_two, sizeof(ns_list_two) - 1, &ns_cursor, &ns_len));
+
+    /* Older servers keep the trailing ';'; it must not produce an empty name. */
+    ns_cursor = 0;
+    ns_name = aerospike_namespace_list_next(ns_list_two_semi, sizeof(ns_list_two_semi) - 1, &ns_cursor, &ns_len);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, ns_name);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, strncmp(ns_name, "cache", ns_len));
+    ns_name = aerospike_namespace_list_next(ns_list_two_semi, sizeof(ns_list_two_semi) - 1, &ns_cursor, &ns_len);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, ns_name);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, strncmp(ns_name, "test", ns_len));
+    assert_ptr_null(__FILE__, __FUNCTION__, __LINE__, aerospike_namespace_list_next(ns_list_two_semi, sizeof(ns_list_two_semi) - 1, &ns_cursor, &ns_len));
+
+    ns_cursor = 0;
+    assert_ptr_null(__FILE__, __FUNCTION__, __LINE__, aerospike_namespace_list_next(ns_list_empty, sizeof(ns_list_empty) - 1, &ns_cursor, &ns_len));
+
+    /* Last field of a namespace body has no trailing ';' either. */
+    char namespace_resp_lf[] = "\2\1\0\0\0\0\0\0namespace/cache\tobjects=42;client_read_success=5\n";
+    carg->parser_status = 0;
+    aerospike_namespace_handler(namespace_resp_lf, sizeof(namespace_resp_lf) - 1, carg);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, carg->parser_status);
+    metric_test_run(CMP_EQUAL, "aerospike_objects{namespace=\"cache\"}", "aerospike_objects", 42);
+    metric_test_run(CMP_EQUAL, "aerospike_client{namespace=\"cache\",type=\"read_success\"}", "aerospike_client", 5);
+
+    /* Framing: wait for the payload length announced in bytes 4..7 (big-endian)
+     * instead of treating the first TCP segment as a complete response. */
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, aerospike_response_complete(carg, ns_list_one, 4));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, aerospike_response_complete(carg, ns_list_one, sizeof(ns_list_one) - 2));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, aerospike_response_complete(carg, ns_list_one, sizeof(ns_list_one) - 1));
+    char empty_frame[] = "\2\1\0\0\0\0\0\0";
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, aerospike_response_complete(carg, empty_frame, sizeof(empty_frame) - 1));
+
     string *out = string_init(4096);
     metric_str_build(NULL, out, 1, NULL);
     assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, out);

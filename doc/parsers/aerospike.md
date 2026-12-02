@@ -37,6 +37,8 @@ Namespace payload:
 namespace/test	objects=42;client_read_success=5;
 ```
 
+Both forms are accepted: the last `key=value` may be terminated by the newline instead of `;` (current servers omit the trailing separator). The namespace list uses the same framing: `namespaces	cache;test`.
+
 ## Dashboard
 
 The aerospike dashboard for Grafana + Prometheus is available at the following [link](https://github.com/alligatormon/alligator/tree/master/dashboards/alligator-aerospike.json)

@@ -10,6 +10,8 @@ int8_t redis_cluster_validator(context_arg *carg, char *data, size_t size);
 void sentinel_handler(char *metrics, size_t size, context_arg *carg);
 void aerospike_statistics_handler(char *metrics, size_t size, context_arg *carg);
 void aerospike_get_namespaces_handler(char *metrics, size_t size, context_arg *carg);
+int8_t aerospike_response_complete(context_arg *carg, char *data, size_t size);
+char *aerospike_namespace_list_next(char *metrics, size_t size, size_t *cursor, size_t *name_len);
 void aerospike_namespace_list_handler(char *metrics, size_t size, context_arg *carg);
 void aerospike_status_handler(char *metrics, size_t size, context_arg *carg);
 void aerospike_namespace_handler(char *metrics, size_t size, context_arg *carg);

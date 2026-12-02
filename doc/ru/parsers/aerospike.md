@@ -39,6 +39,8 @@ Payload namespace:
 namespace/test	objects=42;client_read_success=5;
 ```
 
+Поддерживаются оба варианта: последняя пара `key=value` может завершаться переводом строки вместо `;` (текущие серверы не ставят завершающий разделитель). Список namespace использует то же обрамление: `namespaces	cache;test`.
+
 ## Dashboard
 
 Dashboard aerospike для Grafana + Prometheus доступен по следующей [ссылке](https://github.com/alligatormon/alligator/tree/master/dashboards/alligator-aerospike.json)

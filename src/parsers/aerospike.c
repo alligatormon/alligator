@@ -9,15 +9,24 @@
 #include "common/aggregator.h"
 #include "main.h"
 
-int8_t aerospike_validator(context_arg *carg, char *data, size_t size)
+/* Every info response starts with an 8-byte frame: magic/version in the first
+ * four bytes, payload length (network byte order) in the last four. This is the
+ * transport completeness check (the parser layer calls it as expect_function),
+ * so a response split across TCP segments is not parsed from its first segment
+ * alone — which happened before and silently cut long namespace bodies. */
+int8_t aerospike_response_complete(context_arg *carg, char *data, size_t size)
 {
-	//char *ret = strstr(data, "Keyspace");
-	//if (ret)
-	//	return 1;
-	//else
-	//	return 0;
-	//printf("aerospike_validator %zu\n=======\n%s\n======\n", size, data);
-	return 1;
+	(void)carg;
+
+	if (!data || size < 8)
+		return 0;
+
+	size_t payload = ((size_t)(unsigned char)data[4] << 24)
+		| ((size_t)(unsigned char)data[5] << 16)
+		| ((size_t)(unsigned char)data[6] << 8)
+		| (size_t)(unsigned char)data[7];
+
+	return size - 8 >= payload;
 }
 
 void aerospike_namespace_handler(char *metrics, size_t size, context_arg *carg);
@@ -42,6 +51,17 @@ static char *aerospike_memmem(char *haystack, size_t haystack_len, const char *n
 	}
 
 	return NULL;
+}
+
+/* Aerospike info responses carry one line, terminated by '\n' (or "\r\n").
+ * Fields inside it are ';'-separated. Older servers append a trailing ';' to
+ * the last field, current ones do not, so '\r', '\n' and the end of the
+ * buffer terminate a field as well. */
+static char *aerospike_field_end(char *p, char *end)
+{
+	while (p < end && *p != ';' && *p != '\r' && *p != '\n')
+		p++;
+	return p;
 }
 
 #define AEROSPIKE_METRIC_SIZE 1000
@@ -203,6 +223,47 @@ void aerospike_statistics_handler(char *metrics, size_t size, context_arg *carg)
 	carg->parser_status = 1;
 }
 
+/* Walk the namespace names of an info response shaped as
+ * "namespaces\t<name>[;<name>...]\n" (8-byte protocol header included).
+ * `cursor` is an opaque offset, start with 0. Returns a pointer to the next
+ * name inside `metrics` and stores its length in `name_len`, or NULL when the
+ * list is exhausted. The name is not NUL-terminated; copy `name_len` bytes.
+ *
+ * Kept as a separate function so the "single namespace without a trailing
+ * ';'" case can be covered by unit tests without starting a TCP oneshot. */
+char *aerospike_namespace_list_next(char *metrics, size_t size, size_t *cursor, size_t *name_len)
+{
+	if (!metrics || size <= 8 || !cursor)
+		return NULL;
+
+	char *body = metrics + 8;
+	char *end = metrics + size;
+	char *p;
+
+	if (*cursor)
+		p = body + *cursor;
+	else
+	{
+		p = aerospike_memmem(body, end - body, "namespaces\t", 11);
+		if (!p)
+			return NULL;
+		p += 11;
+	}
+
+	while (p < end && *p == ';')
+		p++;
+
+	if (p >= end || *p == '\r' || *p == '\n')
+		return NULL;
+
+	char *field_end = aerospike_field_end(p, end);
+	if (name_len)
+		*name_len = field_end - p;
+	*cursor = field_end - body;
+
+	return p;
+}
+
 void aerospike_namespace_list_handler(char *metrics, size_t size, context_arg *carg)
 {
 	aerospike_data *ad = carg->data;
@@ -216,26 +277,17 @@ void aerospike_namespace_list_handler(char *metrics, size_t size, context_arg *c
 	if (!metrics || size <= 8)
 		return;
 
-	char *end = metrics + size;
-	size_t elem_size;
-	size_t list_size = size > 19 ? size - 19 : 0;
+	size_t cursor = 0;
+	size_t name_len = 0;
+	char *name;
 	char namespace_name[32];
-	char *tmp = aerospike_memmem(metrics+8, end - (metrics+8), "namespaces\t", 11);
-	if (!tmp)
-		return;
-	tmp += 11;
 
-	for (uint64_t i = 0; i < list_size; i++)
+	while ((name = aerospike_namespace_list_next(metrics, size, &cursor, &name_len)))
 	{
-		char *semi = memchr(tmp, ';', end - tmp);
-		if (!semi)
-			break;
+		if (!name_len || name_len >= sizeof(namespace_name))
+			continue;
 
-		elem_size = semi - tmp + 1;
-		size_t name_len = elem_size - 1;
-		if (name_len >= sizeof(namespace_name))
-			name_len = sizeof(namespace_name) - 1;
-		memcpy(namespace_name, tmp, name_len);
+		memcpy(namespace_name, name, name_len);
 		namespace_name[name_len] = 0;
 
 		char *aeronamespace = malloc(64);
@@ -246,17 +298,14 @@ void aerospike_namespace_list_handler(char *metrics, size_t size, context_arg *c
 		aeronamespace[4] = 0;
 		aeronamespace[5] = 0;
 		aeronamespace[6] = 0;
-		aeronamespace[7] = '\13' + elem_size-1;
+		aeronamespace[7] = '\13' + name_len;
 		snprintf(aeronamespace+8, 64-8, "namespace/%s\n", namespace_name);
-		uint64_t writelen = 20 + elem_size-1;
+		uint64_t writelen = 20 + name_len;
 
 		char *key = malloc(255);
 		snprintf(key, 255, "(tcp://%s:%s)/%s", carg->host, carg->port, aeronamespace+8);
 		key[strlen(key) - 1] = 0;
-		try_again(carg, aeronamespace, writelen, aerospike_namespace_handler, "aerospike_namespace", aerospike_validator, key, carg->data);
-
-		tmp = semi + 1;
-		i += elem_size;
+		try_again(carg, aeronamespace, writelen, aerospike_namespace_handler, "aerospike_namespace", aerospike_response_complete, key, carg->data);
 	}
 	carg->parser_status = 1;
 }
@@ -309,25 +358,28 @@ void aerospike_namespace_handler(char *metrics, size_t size, context_arg *carg)
 
 		if (strstr(key, "{"))
 		{
-			char *brace_semi = memchr(eq, ';', end - eq);
-			if (!brace_semi)
+			char *brace_end = aerospike_field_end(eq, end);
+			if (brace_end >= end || *brace_end != ';')
 				break;
-			tmp = brace_semi + 1;
+			tmp = brace_end + 1;
 			continue;
 		}
 		metric_name_normalizer(key+10, keylen);
 
-		char *semi = memchr(eq + 1, ';', end - (eq + 1));
-		if (!semi)
-			break;
-
-		size_t vlen = semi - (eq + 1);
+		char *field_end = aerospike_field_end(eq + 1, end);
+		size_t vlen = field_end - (eq + 1);
 		char value[64];
 		size_t vcopy = vlen < sizeof(value) - 1 ? vlen : sizeof(value) - 1;
 		memcpy(value, eq + 1, vcopy);
 		value[vcopy] = 0;
 		vl = atoll(value);
-		tmp = semi + 1;
+
+		/* No trailing ';' after the last field: the response line ends
+		 * with '\n', so stop after parsing it. */
+		int last_field = field_end >= end || *field_end != ';';
+		tmp = field_end;
+		if (!last_field)
+			tmp++;
 
 		if (!strncmp(key+10, "client", 6))
 		{
@@ -407,6 +459,9 @@ void aerospike_namespace_handler(char *metrics, size_t size, context_arg *carg)
 			aerospike_metric_set(carg, key);
 			metric_add_labels(key, &vl, DATATYPE_UINT, carg, "namespace", namespace);
 		}
+
+		if (last_field)
+			break;
 	}
 	carg->parser_status = 1;
 }
@@ -477,17 +532,17 @@ void aerospike_parser_push()
 	actx->handler = calloc(1, sizeof(*actx->handler)*actx->handlers);
 
 	actx->handler[0].name = aerospike_namespace_list_handler;
-	actx->handler[0].validator = aerospike_validator;
+	actx->handler[0].validator = aerospike_response_complete;
 	actx->handler[0].mesg_func = aerospike_namespace_list_mesg;
 	strlcpy(actx->handler[0].key,"aerospike_namespace_list", 255);
 
 	actx->handler[1].name = aerospike_statistics_handler;
-	actx->handler[1].validator = aerospike_validator;
+	actx->handler[1].validator = aerospike_response_complete;
 	actx->handler[1].mesg_func = aerospike_statistics_mesg;
 	strlcpy(actx->handler[1].key,"aerospike_statistics", 255);
 
 	actx->handler[2].name = aerospike_status_handler;
-	actx->handler[2].validator = aerospike_validator;
+	actx->handler[2].validator = aerospike_response_complete;
 	actx->handler[2].mesg_func = aerospike_status_mesg;
 	strlcpy(actx->handler[2].key,"aerospike_status", 255);
 

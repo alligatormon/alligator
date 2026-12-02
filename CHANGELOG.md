@@ -1,5 +1,19 @@
 Changelog
 
+## 3.0.1
+
+- **aerospike:** namespace-scoped metrics are exported again. Current servers answer
+  `namespaces` with `namespaces\t<name>\n` and `namespace/<name>` with
+  `k=v;k=v\n`, i.e. without a trailing `;` after the last element. The 3.0.0 list
+  parser required a `;`, so the last namespace of every node was dropped: nodes
+  with one namespace lost all namespace families (`aerospike_client`,
+  `aerospike_query`, `aerospike_migrate`, `aerospike_master_objects`, …), nodes
+  with two namespaces silently lost the second. The list iterator and the body
+  parser now terminate a field at `;`, `\r`, `\n` or the end of the buffer and
+  still accept servers that append a trailing `;`. The info response is also
+  parsed only once the 8-byte frame announces its full payload, so a body split
+  across TCP segments is no longer truncated at the first segment.
+
 ## 3.0.0
 
 - **kubernetes_operator:** fixed four bugs that made the native operator reconcile zero targets. `mesg_func` received the `aggregate_context` but was cast to `kubernetes_operator_opts`, so `node_local` / `node_name` were read from unrelated struct fields and produced a malformed `fieldSelector` (API server `400 Bad Request`); options are now taken from `actx->data`. The aggregate URL query (`?node_local=on`, `namespace=…`) is no longer prepended to the request path (`GET /?node_local=on/api/v1/pods/…`) because it is already parsed into the options; the same fix applies to `kubernetes_ingress`. `data_func` no longer double-frees the previous options (they are released by the config layer), which corrupted the heap on reload and crashed with two operator aggregates. An uninitialized stack `alligator_ht` in `kubernetes_reconcile_pod` crashed with SIGSEGV as soon as a labelled pod carried `alligator/<port>-*` annotations. Aggregate options are now read after the `?` of the request target, because for HTTP(S) aggregates `parse_url()` keeps the whole target in `hi->query` (`/?node_local=on&…`) — previously `node_local`, `watch` and `namespace` were silently dropped for the documented `https://kubernetes.default.svc/?node_local=on` form. An explicit `node_local=off` now wins over `NODE_NAME` instead of being overridden by it. A `mesg_func` returning `(string*)-1` no longer registers an empty aggregator (it reconnected every period and sent nothing), and the watch stream now keeps its own copy of the operator options, so a config re-apply can no longer leave it with freed memory.
