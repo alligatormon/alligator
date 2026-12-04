@@ -370,8 +370,14 @@ void api_test_cluster_maglev_follows_sort() {
 }
 
 void api_test_global_options_and_errors() {
+    uint8_t saved_system_ttl_set;
+
     if (!ac->system_carg)
         ac->system_carg = calloc(1, sizeof(*ac->system_carg));
+    if (!ac->system_carg->ttl)
+        ac->system_carg->ttl = 600;
+    saved_system_ttl_set = ac->system_ttl_set;
+    ac->system_ttl_set = 0;
 
     string *resp = string_init(4096);
 
@@ -400,6 +406,8 @@ void api_test_global_options_and_errors() {
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 4000, ac->query_repeat);
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 9000, ac->cluster_repeat);
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 11, ac->ttl);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 600, ac->system_carg->ttl);
+    ac->system_ttl_set = saved_system_ttl_set;
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, ac->workers > 0);
     assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, ac->persistence_dir);
     assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "/tmp/alligator-ut", ac->persistence_dir);

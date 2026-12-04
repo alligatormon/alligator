@@ -1884,6 +1884,8 @@ void system_config_get(json_t *dst)
 
 	if (ac->system_carg)
 	{
+		if (ac->system_carg->ttl)
+			json_array_object_insert(system, "ttl", json_integer(ac->system_carg->ttl));
 		if (ac->system_carg->labels)
 			alligator_ht_foreach_arg(ac->system_carg->labels, labels_kv_deserialize, system);
 		if (ac->system_carg->metricstransform)

@@ -43,6 +43,7 @@ system {
     rundir /path/to/dir;
     usrdir /path/to/dir;
     etcdir /path/to/dir;
+    ttl 10m;
     log_level off;
     add_label env:prod;
 }
@@ -878,6 +879,19 @@ system {
 ## sysfs, procfs, rundir, usrdir, etcdir
 Allows the redefinition of the default control directories of the OS, useful for testing and custom-built systems.
 
+
+## ttl
+Default: `600` (10 minutes)\
+Plural: no\
+TTL for host metrics written through `system { … }` (`system_carg`). Accepts the same human durations as the global `ttl` (`600`, `10m`, `840h`). By default host TTL **inherits** the global `ttl` (with a floor of **600**). Setting `system { ttl … }` **overrides** that inheritance for later global `ttl` updates. Values below **600** (including `≤ 0`) are clamped to 600 so series from the slow collectors (notably `packages`, which rechecks about once per 5 minutes) do not expire between scrapes. Does not affect `cadvisor` (separate carg).
+
+```
+system {
+    base;
+    packages;
+    ttl 30m;
+}
+```
 
 ## log_level
 Default: off\

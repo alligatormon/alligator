@@ -203,6 +203,7 @@ There is no CLI flag to dump configuration; `-l` sets log level only.
     "rundir": "/path/to/dir",
     "usrdir": "/path/to/dir",
     "etcdir": "/path/to/dir",
+    "ttl": "10m",
     "log_level": "off"
   },
   "aggregate": [

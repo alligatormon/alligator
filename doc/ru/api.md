@@ -199,6 +199,7 @@ curl -s http://127.0.0.1:1111/conf
     "rundir": "/path/to/dir",
     "usrdir": "/path/to/dir",
     "etcdir": "/path/to/dir",
+    "ttl": "10m",
     "log_level": "off"
   },
   "aggregate": [

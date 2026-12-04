@@ -5564,6 +5564,7 @@ static void run_helpers_and_events_suites(void)
     test_config_get_system_modules_runtime_paths();
     test_config_get_action_probe_query_runtime_paths();
     test_config_get_system_flags_runtime_paths();
+    test_config_system_ttl();
     test_config_get_entrypoint_rich_runtime_paths();
     test_config_get_resolver_runtime_paths();
     test_config_plain_mega_document();

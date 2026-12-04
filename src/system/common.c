@@ -498,8 +498,9 @@ void system_initialize()
 	ac->system_amdgpu = 0;
 	ac->system_macos_gpu = 0;
 	ac->system_carg = calloc(1, sizeof(*ac->system_carg));
-	ac->system_carg->ttl = 300;
+	ac->system_carg->ttl = 600;
 	ac->system_carg->curr_ttl = 0;
+	ac->system_ttl_set = 0;
 	ac->scs = calloc(1, sizeof(system_cpu_stats));
 	ac->system_sysfs = strdup("/sys/");
 	ac->system_procfs = strdup("/proc/");

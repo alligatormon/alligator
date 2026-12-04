@@ -7302,3 +7302,92 @@ void test_entrypoint_limit_plain_parse(void)
         json_decref(root);
     }
 }
+
+void test_config_system_ttl()
+{
+	int64_t saved_ttl;
+	int64_t saved_global_ttl;
+	uint8_t saved_system_ttl_set;
+	json_error_t error;
+	json_t *root;
+	json_t *system;
+	string *s;
+	char *json_s;
+
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, ac->system_carg);
+	saved_ttl = ac->system_carg->ttl;
+	saved_global_ttl = ac->ttl;
+	saved_system_ttl_set = ac->system_ttl_set;
+
+	/* Global ttl still inherits into system_carg (with floor 600). */
+	ac->system_ttl_set = 0;
+	ac->system_carg->ttl = 600;
+	ac->ttl = 0;
+	http_api_v1(NULL, NULL, "{ \"ttl\": \"840h\" }");
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 3024000, ac->ttl);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 3024000, ac->system_carg->ttl);
+
+	ac->system_ttl_set = 0;
+	http_api_v1(NULL, NULL, "{ \"ttl\": \"11s\" }");
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 11, ac->ttl);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 600, ac->system_carg->ttl);
+
+	s = string_new();
+	string_cat(s, "system { ttl 10m; }\n", strlen("system { ttl 10m; }\n"));
+	json_s = config_plain_to_json(s);
+	string_free(s);
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, json_s);
+	root = json_loads(json_s, 0, &error);
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, root);
+	system = json_object_get(root, "system");
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, system);
+	assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "10m", json_string_value(json_object_get(system, "ttl")));
+	json_decref(root);
+	http_api_v1(NULL, NULL, json_s);
+	free(json_s);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 600, ac->system_carg->ttl);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, ac->system_ttl_set);
+
+	s = string_new();
+	string_cat(s, "system { ttl 30s; }\n", strlen("system { ttl 30s; }\n"));
+	json_s = config_plain_to_json(s);
+	string_free(s);
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, json_s);
+	http_api_v1(NULL, NULL, json_s);
+	free(json_s);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 600, ac->system_carg->ttl);
+
+	s = string_new();
+	string_cat(s, "system { ttl 840h; }\n", strlen("system { ttl 840h; }\n"));
+	json_s = config_plain_to_json(s);
+	string_free(s);
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, json_s);
+	http_api_v1(NULL, NULL, json_s);
+	free(json_s);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 3024000, ac->system_carg->ttl);
+
+	http_api_v1(NULL, NULL, "{ \"system\": { \"ttl\": 900 } }");
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 900, ac->system_carg->ttl);
+
+	/* Explicit system.ttl wins over a later global ttl update. */
+	http_api_v1(NULL, NULL, "{ \"ttl\": \"840h\" }");
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 3024000, ac->ttl);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 900, ac->system_carg->ttl);
+
+	http_api_v1(NULL, NULL, "{ \"system\": { \"ttl\": \"840h\" } }");
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 3024000, ac->system_carg->ttl);
+
+	http_api_v1(NULL, NULL, "{ \"ttl\": \"840h\", \"system\": { \"ttl\": 0 } }");
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 600, ac->system_carg->ttl);
+
+	root = config_get();
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, root);
+	system = json_object_get(root, "system");
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, system);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 600, json_integer_value(json_object_get(system, "ttl")));
+	json_decref(root);
+
+	ac->system_carg->ttl = saved_ttl;
+	ac->ttl = saved_global_ttl;
+	ac->system_ttl_set = saved_system_ttl_set;
+}

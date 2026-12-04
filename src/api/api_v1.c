@@ -236,7 +236,8 @@ void http_api_v1(string *response, http_reply_data* http_data, const char *confi
 					ac->ttl = get_sec_from_human_range(json_string_value(value), json_string_length(value));
 				else
 					ac->ttl = json_integer_value(value);
-				if (ac->system_carg && ac->ttl > 0)
+				/* Inherit into system_carg unless system { ttl } already set it. */
+				if (ac->system_carg && !ac->system_ttl_set && ac->ttl > 0)
 				{
 					ac->system_carg->ttl = ac->ttl;
 					if (ac->system_carg->ttl < 600)
@@ -1815,6 +1816,25 @@ void http_api_v1(string *response, http_reply_data* http_data, const char *confi
 									else
 										sysctl_del(ac->system_sysctl, obj_str);
 								}
+							}
+						}
+						else if (!strcmp(system_key, "ttl"))
+						{
+							int64_t system_ttl = 0;
+							if (json_typeof(sys_value) == JSON_STRING)
+								system_ttl = get_sec_from_human_range(json_string_value(sys_value), json_string_length(sys_value));
+							else if (json_typeof(sys_value) == JSON_REAL)
+								system_ttl = (int64_t)json_real_value(sys_value);
+							else
+								system_ttl = json_integer_value(sys_value);
+							/* Override inherited global ttl. Floor 600s (packages ~5m);
+							 * ttl<=0 would make get_ttl() fall back to global — keep floor. */
+							if (ac->system_carg) {
+								if (system_ttl < 600)
+									ac->system_carg->ttl = 600;
+								else
+									ac->system_carg->ttl = system_ttl;
+								ac->system_ttl_set = 1;
 							}
 						}
 						else if (!strcmp(system_key, "log_level"))

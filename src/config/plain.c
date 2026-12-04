@@ -2083,6 +2083,12 @@ char *build_json_from_tokens(config_parser_stat *wstokens, uint64_t token_count)
 							wstokens[i].start = 0;
 						}
 					}
+					else if (!strcmp(context_name, "system") && !strcmp(wstokens[i].token->s, "ttl"))
+					{
+						++i;
+						if (i < token_count && wstokens[i].token && wstokens[i].token->s)
+							json_array_object_insert(context_json, "ttl", json_string(wstokens[i].token->s));
+					}
 					else if (!strcmp(context_name, "persistence") || !strcmp(context_name, "modules") || !strcmp(wstokens[i].token->s, "sysfs") || !strcmp(wstokens[i].token->s, "procfs") || !strcmp(wstokens[i].token->s, "rundir") || !strcmp(wstokens[i].token->s, "usrdir") || !strcmp(wstokens[i].token->s, "etcdir"))
 					{
 						++i;
@@ -3288,8 +3294,12 @@ char *build_json_from_tokens(config_parser_stat *wstokens, uint64_t token_count)
 					//}
 					else if (!strcmp(operator_name, "ttl"))
 					{
-						json_t *arg_json = json_integer(strtoll(wstokens[i].token->s, NULL, 10));
-						json_array_object_insert(operator_json, operator_name, arg_json);
+						/* system { ttl ... } is a scalar on the system object (handled above). */
+						if (strcmp(context_name, "system"))
+						{
+							json_t *arg_json = json_integer(strtoll(wstokens[i].token->s, NULL, 10));
+							json_array_object_insert(operator_json, operator_name, arg_json);
+						}
 					}
 					else if (!strcmp(context_name, "entrypoint") && !strcmp(operator_name, "reject"))
 					{

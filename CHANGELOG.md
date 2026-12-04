@@ -1,5 +1,9 @@
 Changelog
 
+## 3.0.2
+
+- **system / ttl:** `system { ttl <time>; }` (JSON `"system": { "ttl": … }`) overrides host-metric TTL on `system_carg`. Global `ttl` still inherits into `system_carg` (with floor **600s**) unless `system { ttl }` was set. Default remains **600s**; values `< 600` (including `≤ 0`) clamp to 600 so slow collectors (e.g. `packages` ~5m) do not expire between scrapes. `cadvisor` keeps its own carg TTL.
+
 ## 3.0.1
 
 - **system / wireguard:** WireGuard metrics are no longer collected under

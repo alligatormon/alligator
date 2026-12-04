@@ -260,6 +260,7 @@ typedef struct aconf
 	r_time last_time_cpu;
 	pidfile_list *system_pidfile;
 	context_arg *system_carg;
+	uint8_t system_ttl_set; /* 1 after system { ttl … }; blocks later global ttl inherit */
 	context_arg *cadvisor_carg;
 	system_cpu_stats *scs;
 	match_rules *process_match;
