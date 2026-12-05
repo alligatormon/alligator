@@ -1,4 +1,5 @@
 #include "common/log_http.h"
+#include "common/log_spool.h"
 #include "events/context_arg.h"
 #include "events/tls.h"
 #include "main.h"
@@ -9,6 +10,25 @@
 #include <netdb.h>
 #include <arpa/inet.h>
 #include <stdio.h>
+
+/* memmem is GNU; keep a local copy for C99 / CentOS 7 clang builds. */
+static const void *log_http_memmem(const void *haystack, size_t hlen,
+    const void *needle, size_t nlen)
+{
+	const unsigned char *h;
+	const unsigned char *n;
+	size_t i;
+
+	if (!haystack || !needle || !nlen || hlen < nlen)
+		return NULL;
+	h = haystack;
+	n = needle;
+	for (i = 0; i <= hlen - nlen; i++) {
+		if (!memcmp(h + i, n, nlen))
+			return h + i;
+	}
+	return NULL;
+}
 
 enum {
 	LOG_HTTP_IDLE = 0,
@@ -29,6 +49,7 @@ struct log_http_sink {
 	uv_timer_t reconnect_timer;
 	uv_async_t write_async;
 	uv_getaddrinfo_t getaddrinfo_req;
+	log_channel *ch;
 	char *host;
 	char *path;
 	char *auth_basic_b64;
@@ -49,10 +70,14 @@ struct log_http_sink {
 	uint8_t pending_closes;
 	uint8_t aux_closes_started;
 	uint8_t pending_gai;
+	uint8_t http_fail_streak;
+	uint8_t fail_holdoff; /* set on HTTP error; blocks try_write until cleared */
 	char *pending_body;
 	size_t pending_body_len;
 	char *pending_request;
 	size_t pending_request_len;
+	size_t response_len;
+	char response_buf[EVENT_BUFFER];
 	pthread_mutex_t lock;
 };
 
@@ -63,6 +88,7 @@ static struct addrinfo log_http_gai_hints;
 static void log_http_closed_cb(uv_handle_t *handle);
 static void log_http_aux_closed_cb(uv_handle_t *handle);
 static void log_http_reconnect_cb(uv_timer_t *timer);
+static void log_http_fail_retry_cb(uv_timer_t *timer);
 static void log_http_start_connect(log_http_sink *sink);
 static void log_http_mark_disconnected(log_http_sink *sink);
 static void log_http_try_write(log_http_sink *sink);
@@ -81,6 +107,238 @@ static void log_http_handshake_timeout_cb(uv_timer_t *timer);
 static void log_http_arm_handshake_timeout(log_http_sink *sink);
 static void log_http_connect_failed(log_http_sink *sink);
 static void log_http_shutdown_next(log_http_sink *sink);
+static void log_http_clear_sent_body(log_http_sink *sink);
+static void log_http_requeue_sent_body(log_http_sink *sink);
+static void log_http_response_reset(log_http_sink *sink);
+static void log_http_response_done(log_http_sink *sink, int ok);
+static void log_http_response_feed(log_http_sink *sink, const char *chunk, size_t n,
+    int at_eof);
+
+static int log_http_parse_status(const char *buf, size_t len, int *status_out)
+{
+	const char *line_end;
+	const char *p;
+	char *endp;
+	long code;
+
+	if (!status_out)
+		return -1;
+	*status_out = 0;
+	if (!buf || len < 12)
+		return 0;
+	if (strncmp(buf, "HTTP/", 5))
+		return -1;
+	line_end = memchr(buf, '\n', len);
+	if (!line_end)
+		return 0;
+	p = memchr(buf, ' ', (size_t)(line_end - buf));
+	if (!p || p >= line_end)
+		return -1;
+	p++;
+	code = strtol(p, &endp, 10);
+	if (endp == p || code < 100 || code > 599)
+		return -1;
+	*status_out = (int)code;
+	return 1;
+}
+
+static int log_http_status_ok(int status)
+{
+	return status >= 200 && status < 300;
+}
+
+static int log_http_response_result(int status)
+{
+	return log_http_status_ok(status) ? 1 : -1;
+}
+
+int log_http_fail_streak_should_drop(unsigned streak)
+{
+	return streak >= LOG_HTTP_FAIL_STREAK_MAX ? 1 : 0;
+}
+
+int log_http_response_complete(const char *buf, size_t len, int at_eof, size_t *need_out)
+{
+	const char *hdr;
+	size_t body_off;
+	const char *cur;
+	const char *end;
+	int chunked = 0;
+	int64_t content_length = -1;
+	int status = 0;
+	int ps;
+
+	if (need_out)
+		*need_out = 0;
+	if (!buf || !len)
+		return 0;
+	if (len < 5)
+		return 0;
+	if (strncmp(buf, "HTTP/", 5))
+		return -1;
+
+	hdr = log_http_memmem(buf, len, "\r\n\r\n", 4);
+	if (hdr) {
+		body_off = (size_t)(hdr - buf) + 4;
+	} else {
+		hdr = log_http_memmem(buf, len, "\n\n", 2);
+		if (!hdr)
+			return 0;
+		body_off = (size_t)(hdr - buf) + 2;
+	}
+
+	ps = log_http_parse_status(buf, body_off, &status);
+	if (ps == 0)
+		return 0;
+	if (ps < 0)
+		return -1;
+
+	cur = buf;
+	end = hdr;
+	while (cur < end) {
+		const char *line_end = memchr(cur, '\n', (size_t)(end - cur));
+		size_t line_len;
+
+		if (!line_end)
+			line_end = end;
+		line_len = (size_t)(line_end - cur);
+		if (line_len && cur[line_len - 1] == '\r')
+			line_len--;
+
+		if (line_len >= 15 && !strncasecmp(cur, "Content-Length:", 15)) {
+			const char *v = cur + 15;
+
+			while (v < cur + line_len && (*v == ' ' || *v == '\t'))
+				v++;
+			content_length = strtoll(v, NULL, 10);
+			if (content_length < 0)
+				return -1;
+		} else if (line_len >= 18 && !strncasecmp(cur, "Transfer-Encoding:", 18)) {
+			const char *v = cur + 18;
+
+			if (log_http_memmem(v, (size_t)(cur + line_len - v), "chunked", 7))
+				chunked = 1;
+		}
+
+		cur = line_end < end ? line_end + 1 : end;
+	}
+
+	if (chunked) {
+		const char *term;
+
+		if (log_http_memmem(buf, len, "\r\n0\r\n\r\n", 8))
+			return log_http_response_result(status);
+		term = log_http_memmem(buf, len, "\n0\n\n", 4);
+		if (term)
+			return log_http_response_result(status);
+		return at_eof ? -1 : 0;
+	}
+
+	if (content_length < 0) {
+		/* No Content-Length on keep-alive: wait for connection close. */
+		return at_eof ? log_http_response_result(status) : 0;
+	}
+
+	if (content_length == 0)
+		return log_http_response_result(status);
+
+	{
+		size_t need = body_off + (size_t)content_length;
+
+		if (need_out)
+			*need_out = need;
+		if (len >= need)
+			return log_http_response_result(status);
+		if (at_eof)
+			return -1;
+		return 0;
+	}
+}
+
+static void log_http_response_reset(log_http_sink *sink)
+{
+	if (!sink)
+		return;
+	sink->response_len = 0;
+}
+
+static void log_http_response_done(log_http_sink *sink, int ok)
+{
+	log_channel *ch;
+
+	if (!sink)
+		return;
+
+	ch = sink->ch;
+	sink->response_pending = 0;
+	sink->write_in_flight = 0;
+	log_http_response_reset(sink);
+	if (ok) {
+		sink->http_fail_streak = 0;
+		sink->fail_holdoff = 0;
+		log_http_clear_sent_body(sink);
+		if (!sink->closing && log_http_is_connected(sink))
+			log_http_try_write(sink);
+		return;
+	}
+
+	sink->http_fail_streak++;
+	if (log_http_fail_streak_should_drop(sink->http_fail_streak)) {
+		sink->http_fail_streak = 0;
+		sink->fail_holdoff = 0;
+		if (ch)
+			log_channel_account(ch, "diag", "dropped", "http_status");
+		log_http_clear_sent_body(sink);
+		if (!sink->closing && log_http_is_connected(sink))
+			log_http_try_write(sink);
+		return;
+	}
+
+	if (ch)
+		log_channel_account(ch, "diag", "error", "http_status");
+	log_http_requeue_sent_body(sink);
+	if (!sink->closing && log_http_is_connected(sink) && sink->uv_ready) {
+		sink->fail_holdoff = 1;
+		uv_timer_start(&sink->reconnect_timer, log_http_fail_retry_cb,
+		    LOG_HTTP_FAIL_RETRY_MS, 0);
+	}
+}
+
+static void log_http_response_feed(log_http_sink *sink, const char *chunk, size_t n,
+    int at_eof)
+{
+	size_t need = 0;
+	int complete;
+
+	if (!sink || !sink->response_pending)
+		return;
+	if (chunk && n) {
+		if (sink->response_len + n > sizeof(sink->response_buf)) {
+			log_channel *ch = sink->ch;
+
+			sink->response_pending = 0;
+			sink->write_in_flight = 0;
+			sink->http_fail_streak = 0;
+			log_http_response_reset(sink);
+			if (ch)
+				log_channel_account(ch, "diag", "dropped", "response_too_large");
+			log_http_clear_sent_body(sink);
+			log_http_mark_disconnected(sink);
+			return;
+		}
+		memcpy(sink->response_buf + sink->response_len, chunk, n);
+		sink->response_len += n;
+	}
+
+	complete = log_http_response_complete(sink->response_buf, sink->response_len, at_eof,
+	    &need);
+	if (complete == 1) {
+		log_http_response_done(sink, 1);
+		return;
+	}
+	if (complete < 0)
+		log_http_response_done(sink, 0);
+}
 
 static void log_http_close_handle(log_http_sink *sink, uv_handle_t *handle, uv_close_cb cb)
 {
@@ -92,25 +350,97 @@ static void log_http_close_handle(log_http_sink *sink, uv_handle_t *handle, uv_c
 	uv_close(handle, cb);
 }
 
-static void log_http_pending_drop(log_http_sink *sink)
+static void log_http_spool_requeue(log_channel *ch, log_spool *sp, char *data, size_t len)
+{
+	const char *reason = NULL;
+
+	if (!data)
+		return;
+	if (!sp) {
+		free(data);
+		return;
+	}
+	if (log_spool_unpop(sp, data, len) != 0 &&
+	    log_spool_push(sp, data, len, &reason) != 0 && ch)
+		log_channel_account(ch, "diag", "error",
+		    reason && !strcmp(reason, "oom") ? "oom" : "buffer_full");
+	free(data);
+}
+
+static void log_http_requeue_sent_body(log_http_sink *sink)
 {
 	char *body;
-	char *request;
+	size_t body_len;
+	log_spool *sp;
 
 	if (!sink)
 		return;
 
 	pthread_mutex_lock(&sink->lock);
 	body = sink->pending_body;
-	request = sink->pending_request;
+	body_len = sink->pending_body_len;
 	sink->pending_body = NULL;
 	sink->pending_body_len = 0;
-	sink->pending_request = NULL;
-	sink->pending_request_len = 0;
 	pthread_mutex_unlock(&sink->lock);
 
-	free(body);
-	free(request);
+	if (!body)
+		return;
+	sp = sink->ch ? log_spool_get(sink->ch) : NULL;
+	if (sp) {
+		log_http_spool_requeue(sink->ch, sp, body, body_len);
+		log_spool_put(sp);
+	} else
+		free(body);
+}
+
+static void log_http_clear_sent_body(log_http_sink *sink)
+{
+	if (!sink)
+		return;
+	pthread_mutex_lock(&sink->lock);
+	free(sink->pending_body);
+	sink->pending_body = NULL;
+	sink->pending_body_len = 0;
+	pthread_mutex_unlock(&sink->lock);
+}
+
+static void log_http_pending_drop(log_http_sink *sink)
+{
+	char *body;
+	char *request;
+	size_t body_len;
+	log_spool *sp;
+	uint8_t in_flight_response;
+
+	if (!sink)
+		return;
+
+	pthread_mutex_lock(&sink->lock);
+	in_flight_response = sink->write_in_flight && sink->response_pending;
+	body = sink->pending_body;
+	body_len = sink->pending_body_len;
+	request = sink->pending_request;
+	if (!in_flight_response) {
+		sink->pending_body = NULL;
+		sink->pending_body_len = 0;
+	}
+	sink->pending_request = NULL;
+	sink->pending_request_len = 0;
+	log_http_response_reset(sink);
+	pthread_mutex_unlock(&sink->lock);
+
+	if (body && !in_flight_response) {
+		sp = sink->ch ? log_spool_get(sink->ch) : NULL;
+		if (sp) {
+			log_http_spool_requeue(sink->ch, sp, body, body_len);
+			log_spool_put(sp);
+		} else
+			free(body);
+	}
+	if (request && !body) {
+		/* Legacy retry buffer without body cannot be requeued; drop framed request. */
+		free(request);
+	}
 }
 
 static void log_http_schedule_reconnect(log_http_sink *sink)
@@ -229,6 +559,7 @@ static void log_http_connect_failed(log_http_sink *sink)
 	sink->state = LOG_HTTP_IDLE;
 	sink->write_in_flight = 0;
 	sink->response_pending = 0;
+	log_http_response_reset(sink);
 	pthread_mutex_unlock(&sink->lock);
 	log_http_pending_drop(sink);
 	log_http_tls_cleanup(sink);
@@ -289,6 +620,7 @@ static int log_http_tls_drive(log_http_sink *sink)
 	if (hs_ret == 1) {
 		carg->tls_handshake_done = 1;
 		uv_timer_stop(&sink->reconnect_timer);
+		sink->fail_holdoff = 0;
 		flush_tls_write(carg, (uv_stream_t *)&sink->tcp);
 		pthread_mutex_lock(&sink->lock);
 		sink->state = LOG_HTTP_CONNECTED;
@@ -393,18 +725,27 @@ static void log_http_tls_written_cb(uv_write_t *req, int status)
 		carg->write_buffer.len = 0;
 	}
 
-	if (!sink || sink->closing)
+	if (!sink) {
 		return;
+	}
+
+	if (sink->closing) {
+		if (status == 0)
+			sink->response_pending = 1;
+		else
+			sink->write_in_flight = 0;
+		return;
+	}
 
 	if (status != 0) {
 		sink->write_in_flight = 0;
-		/* Avoid double reconnect if disconnect/close already started. */
 		if (sink->state != LOG_HTTP_IDLE &&
 		    !uv_is_closing((uv_handle_t *)&sink->tcp))
 			log_http_mark_disconnected(sink);
 		return;
 	}
 
+	log_http_response_reset(sink);
 	sink->response_pending = 1;
 }
 
@@ -420,9 +761,12 @@ static void log_http_tls_read_cb(uv_stream_t *stream, ssize_t nread, const uv_bu
 		return;
 
 	carg = sink->tls_carg;
-	if (nread <= 0) {
-		if (nread < 0)
-			log_http_mark_disconnected(sink);
+	if (nread == 0)
+		return;
+	if (nread < 0) {
+		if (sink->response_pending)
+			log_http_response_feed(sink, NULL, 0, 1);
+		log_http_mark_disconnected(sink);
 		return;
 	}
 
@@ -445,38 +789,44 @@ static void log_http_tls_read_cb(uv_stream_t *stream, ssize_t nread, const uv_bu
 		return;
 	}
 
-	/* Drain decrypted HTTP response; we only need to know bytes arrived. */
-	{
-		char discard[EVENT_BUFFER];
-		int got_app = 0;
+	/* Accumulate decrypted HTTP response until headers+body are complete. */
+	while (sink->response_pending) {
+		char chunk[4096];
+		int r = SSL_read(carg->ssl, chunk, (int)sizeof(chunk));
 
-		while (1) {
-			int r = SSL_read(carg->ssl, discard, (int)sizeof(discard));
-			if (r > 0) {
-				got_app = 1;
-				continue;
-			}
+		if (r > 0) {
+			log_http_response_feed(sink, chunk, (size_t)r, 0);
+			continue;
+		}
 
-			{
-				int err = SSL_get_error(carg->ssl, r);
-				int need = tls_io_check_shutdown_need(carg, err, r);
+		{
+			int err = SSL_get_error(carg->ssl, r);
+			int need = tls_io_check_shutdown_need(carg, err, r);
 
-				if (need != 0) {
+			if (need != 0) {
+				if (sink->response_pending)
+					log_http_response_feed(sink, NULL, 0, 1);
+				if (sink->response_pending)
 					log_http_mark_disconnected(sink);
-					return;
-				}
-				if (err == SSL_ERROR_WANT_WRITE)
-					flush_tls_write(carg, (uv_stream_t *)&sink->tcp);
+				return;
 			}
-			break;
+			if (err == SSL_ERROR_WANT_WRITE)
+				flush_tls_write(carg, (uv_stream_t *)&sink->tcp);
 		}
-
-		if (got_app && sink->response_pending) {
-			sink->response_pending = 0;
-			sink->write_in_flight = 0;
-			log_http_try_write(sink);
-		}
+		break;
 	}
+}
+
+static void log_http_fail_retry_cb(uv_timer_t *timer)
+{
+	log_http_sink *sink = timer->data;
+
+	if (!sink || sink->closing)
+		return;
+	/* Always clear: a reconnect may have reused reconnect_timer without mark_disconnected. */
+	sink->fail_holdoff = 0;
+	if (log_http_is_connected(sink))
+		log_http_try_write(sink);
 }
 
 static void log_http_mark_disconnected(log_http_sink *sink)
@@ -484,10 +834,15 @@ static void log_http_mark_disconnected(log_http_sink *sink)
 	if (!sink || sink->closing)
 		return;
 
+	if (sink->uv_ready)
+		uv_timer_stop(&sink->reconnect_timer);
+
+	sink->fail_holdoff = 0;
 	pthread_mutex_lock(&sink->lock);
 	sink->state = LOG_HTTP_IDLE;
 	sink->write_in_flight = 0;
 	sink->response_pending = 0;
+	log_http_response_reset(sink);
 	pthread_mutex_unlock(&sink->lock);
 	log_http_pending_drop(sink);
 	log_http_tls_cleanup(sink);
@@ -512,23 +867,21 @@ static void log_http_read_cb(uv_stream_t *stream, ssize_t nread, const uv_buf_t 
 {
 	log_http_sink *sink = stream->data;
 
+	if (nread > 0) {
+		if (sink)
+			log_http_response_feed(sink, buf->base, (size_t)nread, 0);
+	}
 	if (buf && buf->base)
 		free(buf->base);
 
 	if (nread > 0)
-	{
-		if (sink && sink->response_pending)
-		{
-			sink->response_pending = 0;
-			sink->write_in_flight = 0;
-			log_http_try_write(sink);
-		}
 		return;
-	}
 
 	if (nread == 0)
 		return;
 
+	if (sink && sink->response_pending)
+		log_http_response_feed(sink, NULL, 0, 1);
 	log_http_mark_disconnected(sink);
 }
 
@@ -536,64 +889,98 @@ static void log_http_written_cb(uv_write_t *req, int status)
 {
 	log_http_wr *wr = req->data;
 	log_http_sink *sink = wr->sink;
+	char *data = wr->data;
 
-	free(wr->data);
 	free(wr);
 
-	if (!sink || sink->closing)
+	if (!sink) {
+		free(data);
 		return;
+	}
 
-	if (status != 0)
-	{
+	if (sink->closing) {
+		if (status == 0)
+			sink->response_pending = 1;
+		else
+			sink->write_in_flight = 0;
+		free(data);
+		return;
+	}
+
+	if (status != 0) {
 		sink->write_in_flight = 0;
+		free(data);
 		if (sink->state != LOG_HTTP_IDLE &&
 		    !uv_is_closing((uv_handle_t *)&sink->tcp))
 			log_http_mark_disconnected(sink);
 		return;
 	}
 
+	free(data);
+	log_http_response_reset(sink);
 	sink->response_pending = 1;
 }
 
 static void log_http_try_write(log_http_sink *sink)
 {
-	char *body = NULL;
+	const char *body = NULL;
 	char *request = NULL;
 	size_t bodylen = 0;
 	size_t reqlen = 0;
 	log_http_wr *wr;
 	uv_buf_t buf;
 	int ret;
+	log_spool *pop_sp = NULL;
+	log_channel *ch;
 
-	if (!sink || sink->closing || !log_http_is_connected(sink) ||
-	    sink->write_in_flight)
+	if (!sink || sink->closing || sink->fail_holdoff || !log_http_is_connected(sink) ||
+	    sink->write_in_flight || sink->response_pending)
 		return;
 
+	ch = sink->ch;
+
 	pthread_mutex_lock(&sink->lock);
-	if (sink->pending_request)
-	{
-		request = sink->pending_request;
-		reqlen = sink->pending_request_len;
+	if (sink->pending_request) {
+		free(sink->pending_request);
 		sink->pending_request = NULL;
 		sink->pending_request_len = 0;
-		sink->pending_body = NULL;
-		sink->pending_body_len = 0;
 	}
-	else if (sink->pending_body)
-	{
+	if (sink->pending_body) {
 		body = sink->pending_body;
 		bodylen = sink->pending_body_len;
-		sink->pending_body = NULL;
-		sink->pending_body_len = 0;
 	}
 	pthread_mutex_unlock(&sink->lock);
 
-	if (!request && body)
-	{
-		request = log_http_build_request(sink, body, bodylen, &reqlen);
-		free(body);
+	if (!body && ch) {
+		char *spool_body = NULL;
+		size_t spool_bodylen = 0;
+
+		pop_sp = log_spool_get(ch);
+		if (!pop_sp)
+			return;
+		if (!log_spool_pop(pop_sp, &spool_body, &spool_bodylen)) {
+			log_spool_put(pop_sp);
+			return;
+		}
+		pthread_mutex_lock(&sink->lock);
+		if (!sink->pending_body) {
+			sink->pending_body = spool_body;
+			sink->pending_body_len = spool_bodylen;
+			body = sink->pending_body;
+			bodylen = sink->pending_body_len;
+			spool_body = NULL;
+		}
+		pthread_mutex_unlock(&sink->lock);
+		if (spool_body)
+			log_http_spool_requeue(ch, pop_sp, spool_body, spool_bodylen);
+		log_spool_put(pop_sp);
+		pop_sp = NULL;
 	}
 
+	if (!body)
+		return;
+
+	request = log_http_build_request(sink, body, bodylen, &reqlen);
 	if (!request || !reqlen)
 	{
 		free(request);
@@ -653,7 +1040,11 @@ static void log_http_async_cb(uv_async_t *handle)
 
 static void log_http_reconnect_cb(uv_timer_t *timer)
 {
-	log_http_start_connect(timer->data);
+	log_http_sink *sink = timer->data;
+
+	if (sink)
+		sink->fail_holdoff = 0;
+	log_http_start_connect(sink);
 }
 
 static void log_http_connected_cb(uv_connect_t *req, int status)
@@ -680,6 +1071,7 @@ static void log_http_connected_cb(uv_connect_t *req, int status)
 	pthread_mutex_lock(&sink->lock);
 	sink->state = LOG_HTTP_CONNECTED;
 	pthread_mutex_unlock(&sink->lock);
+	sink->fail_holdoff = 0;
 	uv_read_start((uv_stream_t *)&sink->tcp, log_http_alloc_cb, log_http_read_cb);
 	log_http_schedule_drain(sink);
 	log_http_try_write(sink);
@@ -872,7 +1264,12 @@ static void log_http_closed_cb(uv_handle_t *handle)
 	sink->state = LOG_HTTP_IDLE;
 	sink->write_in_flight = 0;
 	sink->response_pending = 0;
+	log_http_response_reset(sink);
 	log_http_pending_drop(sink);
+	/* reconnect_timer may replace fail-retry without mark_disconnected; unblock writes. */
+	sink->fail_holdoff = 0;
+	if (sink->uv_ready)
+		uv_timer_stop(&sink->reconnect_timer);
 
 	if (sink->closing)
 	{
@@ -941,6 +1338,11 @@ static log_http_sink *log_http_sink_create(void)
 	return sink;
 }
 
+static void log_http_spool_drain_cb(void *arg)
+{
+	log_http_schedule_drain(arg);
+}
+
 void log_http_sink_open(log_channel *ch, const char *host, int port, const char *path,
     const char *auth_basic_b64, int use_tls)
 {
@@ -959,6 +1361,7 @@ void log_http_sink_open(log_channel *ch, const char *host, int port, const char 
 		ch->http_sink = sink;
 	}
 
+	sink->ch = ch;
 	log_http_sink_uv_init(sink);
 
 	if (sink->host)
@@ -995,6 +1398,9 @@ void log_http_sink_open(log_channel *ch, const char *host, int port, const char 
 	sink->tls_verify = ch->tls_verify;
 	sink->tls_verify_defined = ch->tls_verify_defined;
 	sink->closing = 0;
+	sink->fail_holdoff = 0;
+	if (sink->uv_ready)
+		uv_timer_stop(&sink->reconnect_timer);
 	if (sink->tls_carg) {
 		free(sink->tls_carg->key);
 		sink->tls_carg->key = strdup(sink->host ? sink->host : "log-http");
@@ -1048,6 +1454,15 @@ void log_http_sink_close(log_channel *ch)
 
 	sink->closing = 1;
 
+	{
+		log_spool *sp = log_spool_get(ch);
+
+		if (sp) {
+			log_spool_set_drain_cb(sp, NULL, NULL);
+			log_spool_put(sp);
+		}
+	}
+
 	uv_timer_stop(&sink->reconnect_timer);
 	log_http_pending_drop(sink);
 	log_http_tls_cleanup(sink);
@@ -1078,10 +1493,22 @@ void log_http_sink_close(log_channel *ch)
 	log_http_shutdown_next(sink);
 }
 
+void log_http_sink_bind_spool(log_channel *ch)
+{
+	log_http_sink *sink;
+
+	if (!ch || !ch->spool || !ch->http_sink)
+		return;
+	sink = ch->http_sink;
+	sink->ch = ch;
+	log_spool_set_drain_cb(ch->spool, log_http_spool_drain_cb, sink);
+}
+
 int log_http_sink_write(log_channel *ch, const char *data, size_t len, const char *kind)
 {
 	log_http_sink *sink;
 	char *copy;
+	const char *reason = NULL;
 
 	if (!ch || !data || !len)
 		return -1;
@@ -1092,6 +1519,27 @@ int log_http_sink_write(log_channel *ch, const char *data, size_t len, const cha
 	if (!sink || sink->closing) {
 		log_channel_account(ch, kind, "dropped", "disconnected");
 		return -1;
+	}
+
+	{
+		log_spool *sp = log_spool_get(ch);
+
+		if (sp) {
+			if (log_spool_push(sp, data, len, &reason) != 0) {
+				if (reason && !strcmp(reason, "oom"))
+					log_channel_account(ch, kind, "error", "oom");
+				else
+					log_channel_account(ch, kind, "dropped",
+					    reason ? reason : "buffer_full");
+				log_spool_put(sp);
+				return -1;
+			}
+			log_spool_put(sp);
+			log_channel_account(ch, kind, "sent", NULL);
+			if (log_http_is_connected(sink))
+				log_http_schedule_drain(sink);
+			return 0;
+		}
 	}
 
 	if (!log_http_is_connected(sink)) {

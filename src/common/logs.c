@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <common/selector.h>
 #include <common/logs.h>
+#include <common/log_spool.h>
 #include <common/log_tcp.h>
 #include <common/log_http.h>
 #include <common/log_kafka.h>
@@ -430,6 +431,132 @@ static char *log_format_raw_plain_alloc(log_channel *ch, const char *data, size_
 	return buf;
 }
 
+static void log_channel_spool_destroy(log_channel *ch, int unlink_file)
+{
+	log_spool *sp;
+
+	if (!ch)
+		return;
+	pthread_mutex_lock(&ch->spool_lock);
+	sp = ch->spool;
+	ch->spool = NULL;
+	pthread_mutex_unlock(&ch->spool_lock);
+	if (sp)
+		log_spool_destroy(sp, unlink_file);
+}
+
+static void log_channel_spool_attach(log_channel *ch)
+{
+	uint64_t memory;
+	uint64_t disk_size;
+	unsigned threads;
+	log_spool *old;
+	log_spool *new_sp;
+	int want_disk;
+	int same_path;
+	int import_ok = 1;
+	int unlink_old = 0;
+
+	if (!ch)
+		return;
+	if (ch->dest_kind != LOG_DEST_TCP && ch->dest_kind != LOG_DEST_HTTP)
+		return;
+
+	if (!ch->buffer_configured) {
+		ch->buffer_memory = LOG_SPOOL_DEFAULT_MEMORY;
+		ch->buffer_disk_size = LOG_SPOOL_DEFAULT_DISK;
+		ch->buffer_threads = LOG_SPOOL_DEFAULT_THREADS;
+	}
+
+	memory = ch->buffer_memory;
+	if (memory == 0) {
+		log_channel_spool_destroy(ch, 0);
+		return;
+	}
+
+	disk_size = ch->buffer_disk_size ? ch->buffer_disk_size : LOG_SPOOL_DEFAULT_DISK;
+	threads = ch->buffer_threads ? ch->buffer_threads : LOG_SPOOL_DEFAULT_THREADS;
+	if (threads > LOG_SPOOL_MAX_THREADS)
+		threads = LOG_SPOOL_MAX_THREADS;
+	ch->buffer_threads = threads;
+
+	if (log_spool_matches_config(ch->spool, memory, ch->buffer_disk, disk_size, threads))
+		return;
+
+	if (ch->spool && log_spool_same_disk_tier(ch->spool, ch->buffer_disk, disk_size)) {
+		log_spool_apply_config(ch->spool, memory, disk_size, threads);
+		log_spool_account_bytes(ch->spool);
+		return;
+	}
+
+	old = ch->spool;
+	new_sp = log_spool_create(ch, memory, ch->buffer_disk, disk_size, threads);
+	if (!new_sp)
+		return;
+
+	want_disk = ch->buffer_disk && ch->buffer_disk[0];
+	same_path = old && log_spool_same_file_path(old, new_sp);
+
+	if (old) {
+		log_spool_begin_close(old);
+		log_spool_wait_idle(old);
+
+		if (want_disk) {
+			log_spool_flush_queues_to_disk(old);
+			if (same_path)
+				log_spool_transfer_disk_cursors(old, new_sp);
+			else if (log_spool_disk_bytes(old) > 0)
+				import_ok = log_spool_import_disk(old, new_sp) == 0;
+			log_spool_move_queues(old, new_sp);
+		} else {
+			int drain_pass;
+
+			log_spool_flush_queues_to_disk(old);
+			for (drain_pass = 0; drain_pass < 64; drain_pass++) {
+				log_spool_drain_disk_to_mem(old);
+				if (log_spool_file_bytes(old) == 0)
+					break;
+			}
+			log_spool_move_queues(old, new_sp);
+		}
+	}
+
+	pthread_mutex_lock(&ch->spool_lock);
+	ch->spool = new_sp;
+	pthread_mutex_unlock(&ch->spool_lock);
+
+	if (old) {
+		if (!same_path && import_ok && log_spool_disk_bytes(old) == 0 &&
+		    log_spool_memory_bytes(old) == 0)
+			unlink_old = 1;
+		log_spool_destroy(old, unlink_old);
+	}
+
+	log_spool_account_bytes(new_sp);
+	if (log_spool_disk_bytes(new_sp) > 0)
+		log_spool_kick_migrate(new_sp);
+}
+
+void log_channel_set_buffer(log_channel *ch, uint64_t memory, const char *disk_dir,
+    uint64_t disk_size, unsigned threads)
+{
+	if (!ch)
+		return;
+
+	ch->buffer_configured = 1;
+	ch->buffer_memory = memory;
+	if (ch->buffer_disk) {
+		free(ch->buffer_disk);
+		ch->buffer_disk = NULL;
+	}
+	if (disk_dir && disk_dir[0])
+		ch->buffer_disk = strdup(disk_dir);
+	ch->buffer_disk_size = disk_size;
+	ch->buffer_threads = threads ? threads : LOG_SPOOL_DEFAULT_THREADS;
+	if (ch->buffer_threads > LOG_SPOOL_MAX_THREADS)
+		ch->buffer_threads = LOG_SPOOL_MAX_THREADS;
+}
+
 static void log_channel_close_socket(log_channel *ch)
 {
 	if (!ch)
@@ -508,7 +635,7 @@ void log_channel_account_flush(void)
 
 void log_channel_account(const log_channel *ch, const char *kind, const char *result, const char *reason)
 {
-	static int busy;
+	static __thread int busy;
 	const char *cname;
 	int64_t one = 1;
 	int saved_carg_level;
@@ -614,6 +741,7 @@ static int log_channel_open_dest(log_channel *ch, char *dest)
 		if (!hi) {
 			ch->socket = fileno(stdout);
 			ch->dest_kind = LOG_DEST_FD;
+			log_channel_spool_destroy(ch, 0);
 			return 0;
 		}
 
@@ -623,6 +751,8 @@ static int log_channel_open_dest(log_channel *ch, char *dest)
 		ch->host = strdup(hi->host);
 		ch->port = (int)strtoull(hi->port, NULL, 10);
 		log_tcp_sink_open(ch, ch->host, ch->port);
+		log_channel_spool_attach(ch);
+		log_tcp_sink_bind_spool(ch);
 		url_free(hi);
 	} else if (!strncmp(dest, "http://", 7) || !strncmp(dest, "https://", 8)) {
 		host_aggregator_info *hi = parse_url(dest, strlen(dest));
@@ -631,6 +761,7 @@ static int log_channel_open_dest(log_channel *ch, char *dest)
 		if (!hi) {
 			ch->socket = fileno(stdout);
 			ch->dest_kind = LOG_DEST_FD;
+			log_channel_spool_destroy(ch, 0);
 			return 0;
 		}
 
@@ -643,6 +774,8 @@ static int log_channel_open_dest(log_channel *ch, char *dest)
 			ch->log_format = LOG_FORMAT_ELASTIC;
 		use_tls = !strncmp(dest, "https://", 8) || hi->tls;
 		log_http_sink_open(ch, ch->host, ch->port, hi->query, hi->auth, use_tls);
+		log_channel_spool_attach(ch);
+		log_http_sink_bind_spool(ch);
 		url_free(hi);
 	} else if (!strncmp(dest, "kafka://", 8)) {
 		log_kafka_sink_open(ch, dest);
@@ -669,6 +802,9 @@ static int log_channel_open_dest(log_channel *ch, char *dest)
 		ch->dest_kind = LOG_DEST_FD;
 	}
 
+	if (ch->dest_kind != LOG_DEST_TCP && ch->dest_kind != LOG_DEST_HTTP)
+		log_channel_spool_destroy(ch, 0);
+
 	return 0;
 }
 
@@ -679,6 +815,8 @@ int log_channel_compare(const void *arg, const void *obj)
 	return strcmp(s1, s2);
 }
 
+static int log_channels_spool_lock_inited;
+
 void log_channels_init(void)
 {
 	log_default_channel.name = (char *)"default";
@@ -688,6 +826,10 @@ void log_channels_init(void)
 	log_default_channel.socket = fileno(stdout);
 	log_default_channel.kafka_key = NULL;
 	log_default_channel.kafka_options = NULL;
+	if (!log_channels_spool_lock_inited) {
+		pthread_mutex_init(&log_default_channel.spool_lock, NULL);
+		log_channels_spool_lock_inited = 1;
+	}
 
 	if (!ac->log_channels) {
 		ac->log_channels = calloc(1, sizeof(alligator_ht));
@@ -704,6 +846,7 @@ static void log_channel_free_foreach(void *funcarg, void *arg)
 		return;
 
 	log_channel_close_socket(ch);
+	log_channel_spool_destroy(ch, 1);
 	free(ch->name);
 	free(ch->dest);
 	free(ch->kafka_key);
@@ -714,6 +857,8 @@ static void log_channel_free_foreach(void *funcarg, void *arg)
 	free(ch->tls_cert_file);
 	free(ch->tls_key_file);
 	free(ch->tls_ca_file);
+	free(ch->buffer_disk);
+	pthread_mutex_destroy(&ch->spool_lock);
 	free(ch);
 }
 
@@ -725,10 +870,12 @@ void log_channels_free(void)
 	log_tcp_sink_close(log_channel_default());
 	log_http_sink_close(log_channel_default());
 	log_kafka_sink_close(log_channel_default());
+	log_channel_spool_destroy(log_channel_default(), 0);
 	alligator_ht_foreach_arg(ac->log_channels, log_channel_free_foreach, NULL);
 	alligator_ht_done(ac->log_channels);
 	free(ac->log_channels);
 	ac->log_channels = NULL;
+	log_spool_pool_join();
 }
 
 log_channel *log_channel_default(void)
@@ -933,6 +1080,7 @@ log_channel *log_channel_upsert(const char *name, const char *dest, int form, in
 		ch->form = LOG_CHANNEL_INHERIT;
 		ch->time = LOG_CHANNEL_INHERIT;
 		ch->log_format = LOG_FORMAT_INHERIT;
+		pthread_mutex_init(&ch->spool_lock, NULL);
 		alligator_ht_insert(ac->log_channels, &(ch->node), ch, key_hash);
 	}
 
@@ -1180,6 +1328,15 @@ void log_channels_config_json(json_t *value)
 		json_t *jtls_key;
 		json_t *jtls_ca;
 		json_t *jtls_verify;
+		json_t *jbuf_mem;
+		json_t *jbuf_disk;
+		json_t *jbuf_disk_size;
+		json_t *jbuf_threads;
+		uint64_t buffer_memory = LOG_SPOOL_DEFAULT_MEMORY;
+		uint64_t buffer_disk_size = LOG_SPOOL_DEFAULT_DISK;
+		unsigned buffer_threads = LOG_SPOOL_DEFAULT_THREADS;
+		const char *buffer_disk = NULL;
+		int buffer_set = 0;
 
 		if (!jdest)
 			jdest = json_object_get(item, "log_dest");
@@ -1202,6 +1359,10 @@ void log_channels_config_json(json_t *value)
 		jtls_key = json_object_get(item, "tls_key");
 		jtls_ca = json_object_get(item, "tls_ca");
 		jtls_verify = json_object_get(item, "tls_verify");
+		jbuf_mem = json_object_get(item, "buffer_memory");
+		jbuf_disk = json_object_get(item, "buffer_disk");
+		jbuf_disk_size = json_object_get(item, "buffer_disk_size");
+		jbuf_threads = json_object_get(item, "buffer_threads");
 		form = log_channel_parse_form(jform);
 		time = log_channel_parse_bool(jtime);
 		if (jtime_format && json_typeof(jtime_format) == JSON_STRING)
@@ -1211,6 +1372,43 @@ void log_channels_config_json(json_t *value)
 			log_index = json_string_value(jindex);
 		if (jkafka_key && json_typeof(jkafka_key) == JSON_STRING)
 			kafka_key = json_string_value(jkafka_key);
+		if (jbuf_mem || jbuf_disk || jbuf_disk_size || jbuf_threads)
+			buffer_set = 1;
+		if (jbuf_mem) {
+			if (json_is_integer(jbuf_mem)) {
+				buffer_memory = (uint64_t)json_integer_value(jbuf_mem);
+			} else if (json_is_string(jbuf_mem)) {
+				const char *ms = json_string_value(jbuf_mem);
+
+				if (ms && ms[0]) {
+					uint64_t parsed = log_spool_parse_size(ms);
+
+					if (parsed == 0 && strcmp(ms, "0") != 0 && strcasecmp(ms, "0B") != 0) {
+						glog(L_ERROR,
+						    "log_channel '%s': invalid buffer_memory '%s', keeping default\n",
+						    name, ms);
+						buffer_memory = LOG_SPOOL_DEFAULT_MEMORY;
+					} else
+						buffer_memory = parsed;
+				}
+			}
+		}
+		if (jbuf_disk && json_is_string(jbuf_disk))
+			buffer_disk = json_string_value(jbuf_disk);
+		if (jbuf_disk_size) {
+			if (json_is_integer(jbuf_disk_size))
+				buffer_disk_size = (uint64_t)json_integer_value(jbuf_disk_size);
+			else if (json_is_string(jbuf_disk_size))
+				buffer_disk_size = log_spool_parse_size(json_string_value(jbuf_disk_size));
+		}
+		if (jbuf_threads) {
+			uint64_t th = get_threads_num(jbuf_threads);
+			if (th > LOG_SPOOL_MAX_THREADS)
+				th = LOG_SPOOL_MAX_THREADS;
+			if (th == 0)
+				th = LOG_SPOOL_DEFAULT_THREADS;
+			buffer_threads = (unsigned)th;
+		}
 
 		if (jtls_cert && json_is_string(jtls_cert)) {
 			tls_cert = json_string_value(jtls_cert);
@@ -1254,9 +1452,12 @@ void log_channels_config_json(json_t *value)
 		{
 			log_channel *ch;
 
-			/* Apply TLS before first open so the sink copies final material. */
+			/* Apply TLS/buffer before first open so the sink copies final material. */
 			ch = log_channel_ensure(name);
 			log_channel_set_tls(ch, tls_cert, tls_key, tls_ca, tls_verify, tls_verify_defined);
+			if (buffer_set)
+				log_channel_set_buffer(ch, buffer_memory, buffer_disk, buffer_disk_size,
+				    buffer_threads);
 			ch = log_channel_upsert(name, dest, form, time, time_format, log_format, log_index);
 			log_channel_set_kafka(ch, kafka_key, jkafka_options);
 			if (ch && ch->dest_kind == LOG_DEST_KAFKA)
@@ -1303,6 +1504,17 @@ static void log_channels_generate_conf_foreach(void *funcarg, void *arg)
 		json_object_set_new(item, "log_time", ch->time ? json_true() : json_false());
 	if (ch->time_format && ch->time_format[0])
 		json_object_set_new(item, "log_time_format", json_string(ch->time_format));
+	if (ch->buffer_configured) {
+		json_object_set_new(item, "buffer_memory", json_integer((json_int_t)ch->buffer_memory));
+		if (ch->buffer_disk && ch->buffer_disk[0])
+			json_object_set_new(item, "buffer_disk", json_string(ch->buffer_disk));
+		if (ch->buffer_disk_size)
+			json_object_set_new(item, "buffer_disk_size",
+			    json_integer((json_int_t)ch->buffer_disk_size));
+		if (ch->buffer_threads)
+			json_object_set_new(item, "buffer_threads",
+			    json_integer((json_int_t)ch->buffer_threads));
+	}
 	json_array_append_new(arr, item);
 }
 

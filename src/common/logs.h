@@ -2,6 +2,7 @@
 #include <inttypes.h>
 #include <stddef.h>
 #include <stdarg.h>
+#include <pthread.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <jansson.h>
@@ -49,6 +50,14 @@ typedef struct log_channel {
 	void *http_sink;
 	void *kafka_sink;
 	json_t *kafka_options;
+	/* Temporary send buffer (TCP/HTTP). buffer_configured=0 applies defaults on open. */
+	uint8_t buffer_configured;
+	uint64_t buffer_memory;
+	char *buffer_disk;
+	uint64_t buffer_disk_size;
+	unsigned buffer_threads;
+	void *spool;
+	pthread_mutex_t spool_lock;
 	tommy_node node;
 } log_channel;
 
@@ -118,6 +127,9 @@ void log_channels_generate_conf(json_t *dst);
 void log_channel_set_kafka(log_channel *ch, const char *kafka_key, json_t *kafka_options);
 void log_channel_set_tls(log_channel *ch, const char *tls_cert, const char *tls_key,
     const char *tls_ca, int tls_verify, int tls_verify_defined);
+/* Apply buffer_* settings (marks buffer_configured). Pass NULL disk to clear. */
+void log_channel_set_buffer(log_channel *ch, uint64_t memory, const char *disk_dir,
+    uint64_t disk_size, unsigned threads);
 
 enum {
 	FORM_SIMPLE,

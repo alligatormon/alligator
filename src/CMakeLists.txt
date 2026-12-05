@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.8)
 
-set(VERSION 3.0.2)
+set(VERSION 3.1.0)
 project(alligator VERSION ${VERSION})
 # Same switch for Debug, Release, RelWithDebInfo, and MinSizeRel.
 # option() will not replace a value already in the cache, so an older
@@ -458,6 +458,7 @@ set(STATIC_FILES
 	common/revocation.c
 	common/units.c
 	common/logs.c
+	common/log_spool.c
 	common/log_tcp.c
 	common/log_http.c
 	common/log_kafka.c

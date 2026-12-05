@@ -1,4 +1,5 @@
 #include "common/log_tcp.h"
+#include "common/log_spool.h"
 #include "common/selector.h"
 #include "main.h"
 
@@ -27,10 +28,12 @@ struct log_tcp_sink {
 	uv_timer_t reconnect_timer;
 	uv_async_t write_async;
 	uv_getaddrinfo_t getaddrinfo_req;
+	log_channel *ch;
 	char *host;
 	int port;
 	int state;
-	uint8_t write_in_flight;
+	unsigned write_in_flight;
+	unsigned max_inflight;
 	uint8_t closing;
 	uint8_t uv_ready;
 	char *pending_data;
@@ -52,20 +55,47 @@ static void log_tcp_sink_destroy(log_tcp_sink *sink);
 static int log_tcp_is_connected(log_tcp_sink *sink);
 static void log_tcp_schedule_drain(log_tcp_sink *sink);
 
+static void log_tcp_spool_requeue(log_channel *ch, log_spool *sp, char *data, size_t len)
+{
+	const char *reason = NULL;
+
+	if (!data)
+		return;
+	if (!sp) {
+		free(data);
+		return;
+	}
+	if (log_spool_unpop(sp, data, len) != 0 &&
+	    log_spool_push(sp, data, len, &reason) != 0 && ch)
+		log_channel_account(ch, "diag", "error",
+		    reason && !strcmp(reason, "oom") ? "oom" : "buffer_full");
+	free(data);
+}
+
 static void log_tcp_pending_drop(log_tcp_sink *sink)
 {
 	char *data;
+	size_t len;
+	log_spool *sp;
 
 	if (!sink)
 		return;
 
 	pthread_mutex_lock(&sink->lock);
 	data = sink->pending_data;
+	len = sink->pending_len;
 	sink->pending_data = NULL;
 	sink->pending_len = 0;
 	pthread_mutex_unlock(&sink->lock);
 
-	free(data);
+	if (!data)
+		return;
+	sp = sink->ch ? log_spool_get(sink->ch) : NULL;
+	if (sp) {
+		log_tcp_spool_requeue(sink->ch, sp, data, len);
+		log_spool_put(sp);
+	} else
+		free(data);
 }
 
 static void log_tcp_schedule_reconnect(log_tcp_sink *sink)
@@ -142,63 +172,91 @@ static void log_tcp_read_cb(uv_stream_t *stream, ssize_t nread, const uv_buf_t *
 	log_tcp_mark_disconnected(sink);
 }
 
+static void log_tcp_pending_stash_or_requeue(log_tcp_sink *sink, char *data, size_t len)
+{
+	log_spool *sp;
+	log_channel *ch;
+
+	if (!data)
+		return;
+	if (!sink || sink->closing) {
+		free(data);
+		return;
+	}
+
+	pthread_mutex_lock(&sink->lock);
+	if (!sink->closing && !sink->pending_data) {
+		sink->pending_data = data;
+		sink->pending_len = len;
+		data = NULL;
+	}
+	pthread_mutex_unlock(&sink->lock);
+
+	if (!data)
+		return;
+
+	ch = sink->ch;
+	sp = ch ? log_spool_get(ch) : NULL;
+	if (sp) {
+		log_tcp_spool_requeue(ch, sp, data, len);
+		log_spool_put(sp);
+	} else
+		free(data);
+}
+
 static void log_tcp_written_cb(uv_write_t *req, int status)
 {
 	log_tcp_wr *wr = req->data;
 	log_tcp_sink *sink = wr->sink;
+	char *data = wr->data;
+	size_t len = wr->len;
 
-	free(wr->data);
 	free(wr);
 
-	if (!sink || sink->closing)
+	if (!sink) {
+		free(data);
 		return;
+	}
+	if (sink->closing) {
+		if (data) {
+			if (status != 0) {
+				log_spool *sp = sink->ch ? log_spool_get(sink->ch) : NULL;
+
+				if (sp) {
+					log_tcp_spool_requeue(sink->ch, sp, data, len);
+					log_spool_put(sp);
+				} else
+					free(data);
+			} else
+				free(data);
+		}
+		return;
+	}
 
 	pthread_mutex_lock(&sink->lock);
-	sink->write_in_flight = 0;
+	if (sink->write_in_flight)
+		sink->write_in_flight--;
 	pthread_mutex_unlock(&sink->lock);
 
-	if (status != 0)
-	{
+	if (status != 0) {
+		log_tcp_pending_stash_or_requeue(sink, data, len);
 		log_tcp_mark_disconnected(sink);
 		return;
 	}
 
+	free(data);
 	log_tcp_try_write(sink);
 }
 
-static void log_tcp_try_write(log_tcp_sink *sink)
+static int log_tcp_start_one_write(log_tcp_sink *sink, char *data, size_t len)
 {
-	char *data = NULL;
-	size_t len = 0;
 	log_tcp_wr *wr;
 	uv_buf_t buf;
 	int ret;
 
-	if (!sink || sink->closing || !log_tcp_is_connected(sink))
-		return;
-
-	pthread_mutex_lock(&sink->lock);
-	if (sink->write_in_flight || !sink->pending_data)
-	{
-		pthread_mutex_unlock(&sink->lock);
-		return;
-	}
-	data = sink->pending_data;
-	len = sink->pending_len;
-	sink->pending_data = NULL;
-	sink->pending_len = 0;
-	sink->write_in_flight = 1;
-	pthread_mutex_unlock(&sink->lock);
-
 	wr = calloc(1, sizeof(*wr));
 	if (!wr)
-	{
-		pthread_mutex_lock(&sink->lock);
-		sink->write_in_flight = 0;
-		pthread_mutex_unlock(&sink->lock);
-		free(data);
-		return;
-	}
+		return -1;
 
 	wr->data = data;
 	wr->len = len;
@@ -207,14 +265,99 @@ static void log_tcp_try_write(log_tcp_sink *sink)
 
 	buf = uv_buf_init(data, (unsigned int)len);
 	ret = uv_write(&wr->req, (uv_stream_t *)&sink->tcp, &buf, 1, log_tcp_written_cb);
-	if (ret != 0)
-	{
-		pthread_mutex_lock(&sink->lock);
-		sink->write_in_flight = 0;
-		pthread_mutex_unlock(&sink->lock);
-		free(data);
+	if (ret != 0) {
 		free(wr);
-		log_tcp_mark_disconnected(sink);
+		return -1;
+	}
+	return 0;
+}
+
+static void log_tcp_try_write(log_tcp_sink *sink)
+{
+	if (!sink || sink->closing || !log_tcp_is_connected(sink))
+		return;
+
+	for (;;) {
+		char *data = NULL;
+		size_t len = 0;
+		unsigned inflight;
+		unsigned max_inf;
+
+		pthread_mutex_lock(&sink->lock);
+		inflight = sink->write_in_flight;
+		max_inf = sink->max_inflight ? sink->max_inflight : 1;
+		if (inflight >= max_inf) {
+			pthread_mutex_unlock(&sink->lock);
+			return;
+		}
+
+		if (sink->pending_data) {
+			data = sink->pending_data;
+			len = sink->pending_len;
+			sink->pending_data = NULL;
+			sink->pending_len = 0;
+			sink->write_in_flight++;
+			pthread_mutex_unlock(&sink->lock);
+		} else if (sink->ch) {
+			log_spool *sp;
+			log_channel *ch = sink->ch;
+
+			pthread_mutex_unlock(&sink->lock);
+			sp = log_spool_get(ch);
+			if (!sp)
+				return;
+			if (!log_spool_pop(sp, &data, &len)) {
+				log_spool_put(sp);
+				return;
+			}
+			pthread_mutex_lock(&sink->lock);
+			if (sink->closing || sink->state != LOG_TCP_CONNECTED) {
+				pthread_mutex_unlock(&sink->lock);
+				log_tcp_spool_requeue(ch, sp, data, len);
+				log_spool_put(sp);
+				return;
+			}
+			if (sink->write_in_flight >= (sink->max_inflight ? sink->max_inflight : 1)) {
+				pthread_mutex_unlock(&sink->lock);
+				log_tcp_spool_requeue(ch, sp, data, len);
+				log_spool_put(sp);
+				return;
+			}
+			sink->write_in_flight++;
+			pthread_mutex_unlock(&sink->lock);
+
+			if (!data) {
+				log_spool_put(sp);
+				return;
+			}
+			if (log_tcp_start_one_write(sink, data, len) != 0) {
+				pthread_mutex_lock(&sink->lock);
+				if (sink->write_in_flight)
+					sink->write_in_flight--;
+				pthread_mutex_unlock(&sink->lock);
+				log_tcp_spool_requeue(ch, sp, data, len);
+				log_spool_put(sp);
+				log_tcp_mark_disconnected(sink);
+				return;
+			}
+			log_spool_put(sp);
+			continue;
+		} else {
+			pthread_mutex_unlock(&sink->lock);
+			return;
+		}
+
+		if (!data)
+			return;
+		if (log_tcp_start_one_write(sink, data, len) != 0) {
+			pthread_mutex_lock(&sink->lock);
+			if (sink->write_in_flight)
+				sink->write_in_flight--;
+			pthread_mutex_unlock(&sink->lock);
+			log_tcp_pending_stash_or_requeue(sink, data, len);
+			log_tcp_mark_disconnected(sink);
+			return;
+		}
 	}
 }
 
@@ -444,6 +587,11 @@ static log_tcp_sink *log_tcp_sink_create(void)
 	return sink;
 }
 
+static void log_tcp_spool_drain_cb(void *arg)
+{
+	log_tcp_schedule_drain(arg);
+}
+
 void log_tcp_sink_open(log_channel *ch, const char *host, int port)
 {
 	log_tcp_sink *sink;
@@ -467,6 +615,10 @@ void log_tcp_sink_open(log_channel *ch, const char *host, int port)
 	sink->host = strdup(host);
 	sink->port = port;
 	sink->closing = 0;
+	sink->ch = ch;
+	sink->max_inflight = ch->buffer_threads ? ch->buffer_threads : 1;
+	if (sink->max_inflight > LOG_SPOOL_MAX_THREADS)
+		sink->max_inflight = LOG_SPOOL_MAX_THREADS;
 
 	ch->dest_kind = LOG_DEST_TCP;
 	ch->socket = -1;
@@ -488,6 +640,22 @@ void log_tcp_sink_open(log_channel *ch, const char *host, int port)
 	log_tcp_start_connect(sink);
 }
 
+void log_tcp_sink_bind_spool(log_channel *ch)
+{
+	log_tcp_sink *sink;
+
+	if (!ch || !ch->spool || !ch->tcp_sink)
+		return;
+	sink = ch->tcp_sink;
+	sink->ch = ch;
+	sink->max_inflight = ch->buffer_threads ? ch->buffer_threads : 1;
+	if (sink->max_inflight > LOG_SPOOL_MAX_THREADS)
+		sink->max_inflight = LOG_SPOOL_MAX_THREADS;
+	if (log_spool_threads(ch->spool) > sink->max_inflight)
+		sink->max_inflight = log_spool_threads(ch->spool);
+	log_spool_set_drain_cb(ch->spool, log_tcp_spool_drain_cb, sink);
+}
+
 void log_tcp_sink_close(log_channel *ch)
 {
 	log_tcp_sink *sink;
@@ -504,6 +672,15 @@ void log_tcp_sink_close(log_channel *ch)
 		return;
 
 	sink->closing = 1;
+
+	{
+		log_spool *sp = log_spool_get(ch);
+
+		if (sp) {
+			log_spool_set_drain_cb(sp, NULL, NULL);
+			log_spool_put(sp);
+		}
+	}
 
 	uv_timer_stop(&sink->reconnect_timer);
 	log_tcp_pending_drop(sink);
@@ -531,6 +708,7 @@ int log_tcp_sink_write(log_channel *ch, const char *data, size_t len, const char
 {
 	log_tcp_sink *sink;
 	char *copy;
+	const char *reason = NULL;
 
 	if (!ch || !data || !len)
 		return -1;
@@ -541,6 +719,27 @@ int log_tcp_sink_write(log_channel *ch, const char *data, size_t len, const char
 	if (!sink || sink->closing) {
 		log_channel_account(ch, kind, "dropped", "disconnected");
 		return -1;
+	}
+
+	{
+		log_spool *sp = log_spool_get(ch);
+
+		if (sp) {
+			if (log_spool_push(sp, data, len, &reason) != 0) {
+				if (reason && !strcmp(reason, "oom"))
+					log_channel_account(ch, kind, "error", "oom");
+				else
+					log_channel_account(ch, kind, "dropped",
+					    reason ? reason : "buffer_full");
+				log_spool_put(sp);
+				return -1;
+			}
+			log_spool_put(sp);
+			log_channel_account(ch, kind, "sent", NULL);
+			if (log_tcp_is_connected(sink))
+				log_tcp_schedule_drain(sink);
+			return 0;
+		}
 	}
 
 	if (!log_tcp_is_connected(sink)) {

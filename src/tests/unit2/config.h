@@ -3,6 +3,7 @@
 #include <string.h>
 #include <stdarg.h>
 #include <unistd.h>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include "config/get.h"
 #include "probe/grpc.h"
@@ -17,8 +18,10 @@
 #include "common/log_tcp.h"
 #include "common/log_http.h"
 #include "common/log_kafka.h"
+#include "common/log_spool.h"
 #include "common/log_elastic.h"
 #include "common/log_json.h"
+#include <pthread.h>
 #include "events/context_arg.h"
 #include "common/aggregator.h"
 #include "common/entrypoint.h"
@@ -305,6 +308,8 @@ void test_logs_helpers()
 
     log_channel *tcp_ch = log_channel_upsert("tcp-test", "tcp://127.0.0.1:59999", -1, -1, NULL, -1, NULL);
     assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, tcp_ch);
+    log_channel_set_buffer(tcp_ch, 0, NULL, 0, 1);
+    log_channel_open(tcp_ch);
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, log_channel_is_tcp(tcp_ch));
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, -1,
         log_tcp_sink_write(tcp_ch, "dropped\n", 8, "diag"));
@@ -754,9 +759,11 @@ void test_log_channel_shipper_metrics()
     if (file_ch->socket > 2)
         close(file_ch->socket);
 
-    /* TCP disconnected drop */
+    /* TCP disconnected drop (buffer_memory 0 keeps legacy one-slot drops) */
     tcp_ch = log_channel_upsert("ut-lc-tcp", "tcp://127.0.0.1:59998", -1, -1, NULL, -1, NULL);
     assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, tcp_ch);
+    log_channel_set_buffer(tcp_ch, 0, NULL, 0, 1);
+    log_channel_open(tcp_ch);
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, -1,
         log_tcp_sink_write(tcp_ch, "drop-tcp\n", 9, "diag"));
     metric_test_run(CMP_EQUAL,
@@ -767,6 +774,8 @@ void test_log_channel_shipper_metrics()
     /* HTTP disconnected drop */
     http_ch = log_channel_upsert("ut-lc-http", "http://127.0.0.1:59997/bulk", -1, -1, NULL, -1, NULL);
     assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, http_ch);
+    log_channel_set_buffer(http_ch, 0, NULL, 0, 1);
+    log_channel_open(http_ch);
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, -1,
         log_http_sink_write(http_ch, "drop-http\n", 10, "out"));
     metric_test_run(CMP_EQUAL,
@@ -797,6 +806,581 @@ void test_log_channel_shipper_metrics()
 
     free(ac->system_carg);
     ac->system_carg = saved_system_carg;
+}
+
+typedef struct {
+	log_spool *sp;
+	int id;
+	int n;
+	int fails;
+} ut_spool_push_arg;
+
+static void *ut_spool_push_worker(void *arg)
+{
+	ut_spool_push_arg *a = arg;
+	int i;
+	char buf[64];
+
+	for (i = 0; i < a->n; i++) {
+		int n = snprintf(buf, sizeof(buf), "t%d-%d\n", a->id, i);
+		const char *reason = NULL;
+		if (log_spool_push(a->sp, buf, (size_t)n, &reason) != 0)
+			a->fails++;
+	}
+	return NULL;
+}
+
+void test_log_channel_spool_buffer(void)
+{
+	log_channel *ch;
+	log_spool *sp;
+	char *data = NULL;
+	size_t len = 0;
+	const char *reason = NULL;
+	const char *disk_dir = "/tmp/alligator-ut2-logspool";
+	char path[256];
+	int i;
+	pthread_t th[4];
+	ut_spool_push_arg args[4];
+
+	mkdir(disk_dir, 0755);
+
+	/* Memory-only: accept until full, then buffer_full */
+	ch = log_channel_upsert("ut-spool-mem", "tcp://127.0.0.1:59990", -1, -1, NULL, -1, NULL);
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, ch);
+	log_channel_set_buffer(ch, 64, NULL, 0, 1);
+	log_channel_open(ch);
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, ch->spool);
+	sp = ch->spool;
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+	    log_spool_push(sp, "abcdefghijklmnop", 16, &reason));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+	    log_spool_push(sp, "abcdefghijklmnop", 16, &reason));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+	    log_spool_push(sp, "abcdefghijklmnop", 16, &reason));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+	    log_spool_push(sp, "abcdefghijklmnop", 16, &reason));
+	reason = NULL;
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, -1,
+	    log_spool_push(sp, "overflow!", 9, &reason));
+	assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "buffer_full", reason);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, log_spool_pop(sp, &data, &len));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 16, (int)len);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, memcmp(data, "abcdefghijklmnop", 16));
+	free(data);
+	log_tcp_sink_close(ch);
+
+	/* Disk spill: tiny memory, disk on, preserve order across migrate/refill */
+	snprintf(path, sizeof(path), "%s/ut-spool-disk.spool", disk_dir);
+	unlink(path);
+	ch = log_channel_upsert("ut-spool-disk", "tcp://127.0.0.1:59991", -1, -1, NULL, -1, NULL);
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, ch);
+	log_channel_set_buffer(ch, 12, disk_dir, 1024 * 1024, 2);
+	log_channel_open(ch);
+	log_tcp_sink_close(ch);
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, ch->spool);
+	sp = ch->spool;
+	log_spool_set_drain_cb(sp, NULL, NULL);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+	    log_spool_push(sp, "one-", 4, &reason));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+	    log_spool_push(sp, "two-", 4, &reason));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+	    log_spool_push(sp, "three-", 6, &reason));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+	    log_spool_push(sp, "four-", 5, &reason));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+	    log_spool_push(sp, "five-", 5, &reason));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+	    log_spool_push(sp, "six-", 4, &reason));
+	/* Allow worker to migrate spill to on-disk records (not just spill_bytes). */
+	for (i = 0; i < 400; i++) {
+		log_spool_kick_migrate(sp);
+		if (log_spool_file_bytes(sp) > 32)
+			break;
+		usleep(5000);
+	}
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, log_spool_file_bytes(sp) > 32);
+	{
+		char got[64];
+		size_t goff = 0;
+		memset(got, 0, sizeof(got));
+		for (i = 0; i < 200 && goff < sizeof(got) - 1; i++) {
+			data = NULL;
+			len = 0;
+			if (!log_spool_pop(sp, &data, &len)) {
+				usleep(10000);
+				continue;
+			}
+			if (goff + len < sizeof(got)) {
+				memcpy(got + goff, data, len);
+				goff += len;
+			}
+			free(data);
+			if (goff >= strlen("one-two-three-four-five-six-"))
+				break;
+		}
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+		    goff >= strlen("one-two-three-four-five-six-"));
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+		    memcmp(got, "one-two-three-four-five-six-",
+		        strlen("one-two-three-four-five-six-")));
+	}
+	snprintf(path, sizeof(path), "%s/ut-spool-disk.spool", disk_dir);
+
+	/* Disconnected sink with spool accepts (sent), not disconnected drop */
+	ch = log_channel_upsert("ut-spool-disc", "tcp://127.0.0.1:59992", -1, -1, NULL, -1, NULL);
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, ch);
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, ch->spool);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+	    log_tcp_sink_write(ch, "queued\n", 7, "diag"));
+	metric_test_run(CMP_GREATER,
+	    "alligator_log_channel_sent_total{channel=\"ut-spool-disc\",kind=\"diag\"}",
+	    "alligator_log_channel_sent_total", 0);
+	sp = ch->spool;
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, log_spool_pop(sp, &data, &len));
+	log_spool_put(sp);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 7, (int)len);
+	free(data);
+	log_tcp_sink_close(ch);
+
+	/* Multithreaded producers push concurrently into the spool */
+	ch = log_channel_upsert("ut-spool-mt", "tcp://127.0.0.1:59993", -1, -1, NULL, -1, NULL);
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, ch);
+	log_channel_set_buffer(ch, 1024 * 1024, NULL, 0, 2);
+	log_channel_open(ch);
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, ch->spool);
+	sp = ch->spool;
+	for (i = 0; i < 4; i++) {
+		args[i].sp = sp;
+		args[i].id = i;
+		args[i].n = 50;
+		args[i].fails = 0;
+		pthread_create(&th[i], NULL, ut_spool_push_worker, &args[i]);
+	}
+	for (i = 0; i < 4; i++)
+		pthread_join(th[i], NULL);
+	{
+		int fails = 0;
+		int pops = 0;
+		for (i = 0; i < 4; i++)
+			fails += args[i].fails;
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, fails);
+		while (log_spool_pop(sp, &data, &len)) {
+			pops++;
+			free(data);
+		}
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 200, pops);
+	}
+	log_tcp_sink_close(ch);
+
+	/* too_large when record exceeds both caps */
+	ch = log_channel_upsert("ut-spool-big", "tcp://127.0.0.1:59994", -1, -1, NULL, -1, NULL);
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, ch);
+	log_channel_set_buffer(ch, 8, NULL, 0, 1);
+	log_channel_open(ch);
+	reason = NULL;
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, -1,
+	    log_spool_push(ch->spool, "0123456789", 10, &reason));
+	assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "too_large", reason);
+	log_tcp_sink_close(ch);
+
+	/* Config dump round-trip for buffer_* */
+	{
+		json_t *arr = json_array();
+		json_t *item = json_object();
+		json_t *dump;
+		json_t *darr;
+		json_t *d0;
+		json_object_set_new(item, "name", json_string("ut-spool-cfg"));
+		json_object_set_new(item, "dest", json_string("tcp://127.0.0.1:59995"));
+		json_object_set_new(item, "buffer_memory", json_string("4KB"));
+		json_object_set_new(item, "buffer_disk", json_string(disk_dir));
+		json_object_set_new(item, "buffer_disk_size", json_string("1MB"));
+		json_object_set_new(item, "buffer_threads", json_integer(2));
+		json_array_append_new(arr, item);
+		log_channels_config_json(arr);
+		json_decref(arr);
+		ch = log_channel_get("ut-spool-cfg");
+		assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, ch);
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, ch->buffer_configured);
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 4096, (int)ch->buffer_memory);
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 2, (int)ch->buffer_threads);
+		assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, ch->buffer_disk);
+		dump = json_object();
+		log_channels_generate_conf(dump);
+		darr = json_object_get(dump, "log_channel");
+		assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, darr);
+		d0 = NULL;
+		for (i = 0; i < (int)json_array_size(darr); i++) {
+			json_t *el = json_array_get(darr, i);
+			json_t *nm = json_object_get(el, "name");
+			if (nm && json_is_string(nm) && !strcmp(json_string_value(nm), "ut-spool-cfg")) {
+				d0 = el;
+				break;
+			}
+		}
+		assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, d0);
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 4096,
+		    (int)json_integer_value(json_object_get(d0, "buffer_memory")));
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 2,
+		    (int)json_integer_value(json_object_get(d0, "buffer_threads")));
+		json_decref(dump);
+		log_tcp_sink_close(ch);
+	}
+
+	/* Reopen with same disk path: buffer_memory change keeps queued lines */
+	ch = log_channel_upsert("ut-spool-reopen", "tcp://127.0.0.1:59996", -1, -1, NULL, -1, NULL);
+	log_channel_set_buffer(ch, 16, disk_dir, 1024 * 1024, 1);
+	log_channel_open(ch);
+	sp = ch->spool;
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+	    log_spool_push(sp, "keep-a\n", 7, &reason));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+	    log_spool_push(sp, "keep-b\n", 7, &reason));
+	log_channel_set_buffer(ch, 32, disk_dir, 1024 * 1024, 2);
+	log_channel_open(ch);
+	sp = ch->spool;
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 32, (int)ch->buffer_memory);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, log_spool_pop(sp, &data, &len));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 7, (int)len);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, memcmp(data, "keep-a\n", 7));
+	free(data);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, log_spool_pop(sp, &data, &len));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, memcmp(data, "keep-b\n", 7));
+	free(data);
+	log_tcp_sink_close(ch);
+
+	/* Removing buffer_disk with >half memory_cap on disk must finish (no hang) */
+	ch = log_channel_upsert("ut-spool-drain", "tcp://127.0.0.1:59997", -1, -1, NULL, -1, NULL);
+	log_channel_set_buffer(ch, 12, disk_dir, 1024 * 1024, 2);
+	log_channel_open(ch);
+	sp = ch->spool;
+	for (i = 0; i < 40; i++) {
+		char line[16];
+		int n = snprintf(line, sizeof(line), "L%02d\n", i);
+		(void)log_spool_push(sp, line, (size_t)n, &reason);
+	}
+	for (i = 0; i < 400; i++) {
+		if (log_spool_disk_bytes(sp) > 48)
+			break;
+		log_spool_kick_migrate(sp);
+		usleep(5000);
+	}
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, log_spool_disk_bytes(sp) > 0);
+	{
+		struct timespec t0;
+		struct timespec t1;
+		int pops = 0;
+
+		clock_gettime(CLOCK_MONOTONIC, &t0);
+		log_channel_set_buffer(ch, 256 * 1024, NULL, 0, 1);
+		log_channel_open(ch);
+		clock_gettime(CLOCK_MONOTONIC, &t1);
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+		    (t1.tv_sec - t0.tv_sec) < 3);
+		sp = ch->spool;
+		for (i = 0; i < 600; i++) {
+			data = NULL;
+			len = 0;
+			if (!log_spool_pop(sp, &data, &len))
+				break;
+			pops++;
+			free(data);
+		}
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, pops >= 40);
+	}
+	log_tcp_sink_close(ch);
+
+	/* Same disk path: changing buffer_disk_size keeps data (in-place config). */
+	ch = log_channel_upsert("ut-spool-cap", "tcp://127.0.0.1:59998", -1, -1, NULL, -1, NULL);
+	log_channel_set_buffer(ch, 64, disk_dir, 512 * 1024, 1);
+	log_channel_open(ch);
+	sp = ch->spool;
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+	    log_spool_push(sp, "cap-a\n", 6, &reason));
+	log_channel_set_buffer(ch, 64, disk_dir, 2 * 1024 * 1024, 1);
+	log_channel_open(ch);
+	sp = ch->spool;
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 2 * 1024 * 1024,
+	    (int)ch->buffer_disk_size);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 2 * 1024 * 1024,
+	    (int)log_spool_disk_cap(sp));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, log_spool_pop(sp, &data, &len));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 6, (int)len);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, memcmp(data, "cap-a\n", 6));
+	free(data);
+	log_spool_push(sp, "cap-b\n", 6, &reason);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, log_spool_pop(sp, &data, &len));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, memcmp(data, "cap-b\n", 6));
+	free(data);
+	log_tcp_sink_close(ch);
+
+	/* unpop simulates failed sink write: line returns to spool memory */
+	ch = log_channel_upsert("ut-spool-unpop", "tcp://127.0.0.1:59988", -1, -1, NULL, -1, NULL);
+	log_channel_set_buffer(ch, 256, NULL, 0, 1);
+	log_channel_open(ch);
+	sp = ch->spool;
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+	    log_spool_push(sp, "requeue-me\n", 12, &reason));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, log_spool_pop(sp, &data, &len));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 12, (int)len);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+	    log_spool_unpop(sp, data, len));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, log_spool_pop(sp, &data, &len));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 12, (int)len);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, memcmp(data, "requeue-me\n", 12));
+	free(data);
+	log_tcp_sink_close(ch);
+
+	/* Lower disk cap: oversized on-disk record skipped, smaller record still pops */
+	snprintf(path, sizeof(path), "%s/ut-spool-diskcap.spool", disk_dir);
+	unlink(path);
+	ch = log_channel_upsert("ut-spool-diskcap", "tcp://127.0.0.1:59989", -1, -1, NULL, -1, NULL);
+	log_channel_set_buffer(ch, 8, disk_dir, 64 * 1024, 1);
+	log_channel_open(ch);
+	log_tcp_sink_close(ch);
+	sp = ch->spool;
+	log_spool_set_drain_cb(sp, NULL, NULL);
+	{
+		char big[120];
+		uint64_t filesz;
+
+		memset(big, 'B', sizeof(big));
+		big[119] = '\n';
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+		    log_spool_push(sp, big, 120, &reason));
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+		    log_spool_push(sp, "tiny\n", 5, &reason));
+		for (i = 0; i < 400; i++) {
+			log_spool_kick_migrate(sp);
+			if (log_spool_file_bytes(sp) > 32)
+				break;
+			usleep(5000);
+		}
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, log_spool_file_bytes(sp) > 32);
+		filesz = log_spool_file_bytes(sp);
+		log_channel_set_buffer(ch, 8, disk_dir, 32, 1);
+		log_channel_open(ch);
+		sp = ch->spool;
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 32, (int)log_spool_disk_cap(sp));
+		for (i = 0; i < 300; i++) {
+			if (log_spool_pop(sp, &data, &len))
+				break;
+			log_spool_kick_migrate(sp);
+			usleep(5000);
+		}
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, len == 5);
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, memcmp(data, "tiny\n", 5));
+		free(data);
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, filesz > 32);
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+		    log_spool_file_bytes(sp) <= filesz);
+	}
+	log_tcp_sink_close(ch);
+	snprintf(path, sizeof(path), "%s/ut-spool-diskcap.spool", disk_dir);
+	unlink(path);
+
+	/* Open/close cycles through reconnect must not hang destroy (pin balance). */
+	ch = log_channel_upsert("ut-spool-cycle", "tcp://127.0.0.1:59999", -1, -1, NULL, -1, NULL);
+	log_channel_set_buffer(ch, 4096, NULL, 0, 1);
+	for (i = 0; i < 6; i++) {
+		log_channel_open(ch);
+		(void)log_tcp_sink_write(ch, "cycle\n", 6, "diag");
+		log_tcp_sink_close(ch);
+	}
+	log_tcp_sink_close(ch);
+
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/ut-spool-cfg.spool", disk_dir);
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/ut-spool-reopen.spool", disk_dir);
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/ut-spool-drain.spool", disk_dir);
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/ut-spool-cap.spool", disk_dir);
+	unlink(path);
+
+	/* Replacing spool: begin_close old before publish; lines survive disk path change */
+	{
+		char disk_dir_b[128];
+
+		snprintf(disk_dir_b, sizeof(disk_dir_b), "/tmp/alligator-ut2-logspool-b");
+		mkdir(disk_dir_b, 0755);
+		ch = log_channel_upsert("ut-spool-path", "tcp://127.0.0.1:59987", -1, -1, NULL,
+		    -1, NULL);
+		log_channel_set_buffer(ch, 64, disk_dir, 1024 * 1024, 1);
+		log_channel_open(ch);
+		sp = ch->spool;
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+		    log_spool_push(sp, "swap-a\n", 7, &reason));
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+		    log_spool_push(sp, "swap-b\n", 7, &reason));
+		log_channel_set_buffer(ch, 64, disk_dir_b, 1024 * 1024, 1);
+		log_channel_open(ch);
+		sp = ch->spool;
+		for (i = 0; i < 200; i++) {
+			data = NULL;
+			len = 0;
+			if (log_spool_pop(sp, &data, &len))
+				break;
+			log_spool_kick_migrate(sp);
+			usleep(5000);
+		}
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 7, (int)len);
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, memcmp(data, "swap-a\n", 7));
+		free(data);
+		for (i = 0; i < 200; i++) {
+			data = NULL;
+			len = 0;
+			if (log_spool_pop(sp, &data, &len))
+				break;
+			log_spool_kick_migrate(sp);
+			usleep(5000);
+		}
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 7, (int)len);
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, memcmp(data, "swap-b\n", 7));
+		free(data);
+		log_tcp_sink_close(ch);
+		snprintf(path, sizeof(path), "%s/ut-spool-path.spool", disk_dir);
+		unlink(path);
+		snprintf(path, sizeof(path), "%s/ut-spool-path.spool", disk_dir_b);
+		unlink(path);
+		rmdir(disk_dir_b);
+	}
+
+	/* Compact must not memcpy-overlap live tail at high read_off */
+	{
+		uint64_t ro = LOG_SPOOL_COMPACT_PREFIX;
+		uint32_t rec_len = 7;
+		const char rec_body[] = "overlap";
+		uint64_t wo = ro + sizeof(rec_len) + rec_len;
+		unsigned char hdr[32];
+		int fd;
+
+		snprintf(path, sizeof(path), "%s/ut-spool-compact.spool", disk_dir);
+		unlink(path);
+		fd = open(path, O_RDWR | O_CREAT, 0644);
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, fd >= 0);
+		memset(hdr, 0, sizeof(hdr));
+		memcpy(hdr, "ALOGSP01", 8);
+		memcpy(hdr + 8, &ro, 8);
+		memcpy(hdr + 16, &wo, 8);
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 32,
+		    (int)pwrite(fd, hdr, sizeof(hdr), 0));
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, (int)sizeof(rec_len),
+		    (int)pwrite(fd, &rec_len, sizeof(rec_len), (off_t)ro));
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, (int)rec_len,
+		    (int)pwrite(fd, rec_body, rec_len, (off_t)(ro + sizeof(rec_len))));
+		close(fd);
+
+		ch = log_channel_upsert("ut-spool-compact", "tcp://127.0.0.1:59985", -1, -1, NULL,
+		    -1, NULL);
+		log_channel_set_buffer(ch, 64, disk_dir, 256 * 1024 * 1024ULL, 1);
+		log_channel_open(ch);
+		sp = ch->spool;
+		log_spool_set_drain_cb(sp, NULL, NULL);
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__,
+		    (int)(sizeof(rec_len) + rec_len), (int)log_spool_file_bytes(sp));
+		log_spool_kick_compact(sp);
+		usleep(50000);
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__,
+		    (int)(sizeof(rec_len) + rec_len), (int)log_spool_file_bytes(sp));
+		for (i = 0; i < 400; i++) {
+			data = NULL;
+			len = 0;
+			if (log_spool_pop(sp, &data, &len))
+				break;
+			usleep(5000);
+		}
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, data != NULL);
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, (int)rec_len, (int)len);
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, memcmp(data, rec_body, rec_len));
+		free(data);
+		log_tcp_sink_close(ch);
+		unlink(path);
+	}
+
+	rmdir(disk_dir);
+}
+
+void test_log_http_fail_streak_policy(void)
+{
+	/*
+	 * Runtime pairs this with fail_holdoff on the HTTP sink: after non-2xx
+	 * requeue the 1s fail-retry timer blocks log_http_try_write (including
+	 * write_async drain) until the timer fires or the connection resets.
+	 */
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+	    log_http_fail_streak_should_drop(0));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+	    log_http_fail_streak_should_drop(LOG_HTTP_FAIL_STREAK_MAX - 1));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+	    log_http_fail_streak_should_drop(LOG_HTTP_FAIL_STREAK_MAX));
+}
+
+void test_log_http_response_complete(void)
+{
+	size_t need = 0;
+	const char *partial = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhel";
+	const char *full = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello";
+	const char *empty = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+	    log_http_response_complete(partial, strlen(partial), 0, &need));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, need > strlen(partial));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+	    log_http_response_complete(full, strlen(full), 0, NULL));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+	    log_http_response_complete(empty, strlen(empty), 0, NULL));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+	    log_http_response_complete("HT", 2, 0, NULL));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, -1,
+	    log_http_response_complete("GARBAGE", 7, 0, NULL));
+
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, -1,
+	    log_http_response_complete("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n",
+		strlen("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n"), 0, NULL));
+	{
+		const char *chunk_part =
+		    "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+		    "5\r\nhello";
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+		    log_http_response_complete(chunk_part, strlen(chunk_part), 0, NULL));
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, -1,
+		    log_http_response_complete(chunk_part, strlen(chunk_part), 1, NULL));
+	}
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+	    log_http_response_complete("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n",
+		strlen("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n"), 0, NULL));
+
+	{
+		const char *short_cl =
+		    "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nshort";
+
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+		    log_http_response_complete(short_cl, strlen(short_cl), 0, NULL));
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, -1,
+		    log_http_response_complete(short_cl, strlen(short_cl), 1, NULL));
+	}
+
+	{
+		log_spool *sp;
+		log_channel *ch_close;
+		const char *reject = NULL;
+
+		ch_close = log_channel_upsert("ut-spool-closing", "tcp://127.0.0.1:59986",
+		    -1, -1, NULL, -1, NULL);
+		log_channel_set_buffer(ch_close, 256, NULL, 0, 1);
+		log_channel_open(ch_close);
+		sp = ch_close->spool;
+		log_spool_begin_close(sp);
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, -1,
+		    log_spool_push(sp, "nope\n", 5, &reject));
+		log_channel_set_buffer(ch_close, 0, NULL, 0, 1);
+		log_channel_open(ch_close);
+		log_tcp_sink_close(ch_close);
+	}
 }
 
 void test_log_channel_https_tls_config(void)

@@ -124,10 +124,11 @@ Alligator exports counters (via `system_carg`) for every log channel write:
 | `alligator_log_channel_sent_total` | `channel`, `kind` | accepted by sink (queued/written) |
 | `alligator_log_channel_dropped_total` | `channel`, `kind`, `reason` | intentionally dropped |
 | `alligator_log_channel_errors_total` | `channel`, `kind`, `reason` | produce/serialize failure |
+| `alligator_log_channel_buffer_bytes` | `channel`, `tier` | bytes in the send spool (`memory` or `disk`) |
 
 `kind`: `raw` (`log_channel_raw`), `out` (transformed `log_channel_out`), `diag` (`carglog` / `glog`).
 
-`reason` examples: `queue_full`, `disconnected`, `busy`, `produce`, `serialize`, `oom`.
+`reason` examples: `queue_full`, `disconnected`, `busy`, `buffer_full`, `too_large`, `produce`, `serialize`, `oom`.
 
 ```promql
 rate(alligator_log_channel_dropped_total{kind="out"}[5m])
@@ -138,7 +139,33 @@ clamp_min(
   1e-9)
 ```
 
-TCP log destinations connect asynchronously via libuv. If the remote side is not connected or a write is already in progress, log lines are dropped (`reason=disconnected|busy`). Reconnection is retried in the background every few seconds.
+### TCP/HTTP send buffer (`buffer_*`)
+
+TCP and HTTP log destinations use a per-channel temporary send spool so multithreaded entrypoints can enqueue finished lines without blocking on the socket. Producers only copy into the memory window under a mutex. Disk I/O and socket writes run on the send path.
+
+| Option | Default | Meaning |
+|--------|---------|---------|
+| `buffer_memory` | `8MB` | In-memory window. `0` disables the spool and keeps the legacy one-slot `busy` / `disconnected` drops. |
+| `buffer_disk` | unset | Directory for the on-disk spill file `{dir}/{channel}.spool`. When unset, only memory is used. |
+| `buffer_disk_size` | `256MB` | Cap for spill + on-disk bytes when `buffer_disk` is set. |
+| `buffer_threads` | `1` | Disk worker pool size (process max across channels) and TCP in-flight write pipeline depth (`auto` = CPU count, hard cap 16). HTTP still sends one request at a time. |
+
+Sizes are integer bytes or a `K`/`M`/`G` suffix (1024). While the in-memory window has room and no disk backlog is present, records stay in memory; otherwise they go to an in-memory spill queue and a background worker migrates spill to the disk file. When memory drops below half the cap, the worker refills from disk. Lines drop with `buffer_full` only after every enabled tier is full; a single record larger than both caps is `too_large`.
+
+While a live TCP/HTTP sink is reconnecting, lines stay in the spool (`sent`). `disconnected` is only for a missing or closing sink. The spool file is not `fsync`'d per record; it is resumed on the next open of the same channel name and removed when the channel is freed.
+
+```
+log_channel {
+    name es;
+    dest http://127.0.0.1:9200/alligator-logs/_bulk;
+    buffer_memory 8MB;
+    buffer_disk /var/lib/alligator/logspool;
+    buffer_disk_size 256MB;
+    buffer_threads 2;
+}
+```
+
+TCP log destinations connect asynchronously via libuv. With `buffer_memory 0`, if the remote side is not connected or a write is already in progress, log lines are dropped (`reason=disconnected|busy`). Reconnection is retried in the background every few seconds.
 
 When both URI query parameters and `kafka_options` are present, `kafka_options` values take precedence.
 

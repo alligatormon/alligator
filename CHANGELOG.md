@@ -1,15 +1,19 @@
 Changelog
 
-## 3.0.2
+## 3.1.0
+
+- **log_channel / TCP+HTTP buffer:** named TCP and HTTP destinations buffer outbound lines in memory (default `8MB`) and optionally spill to disk (`buffer_disk`, default cap `256MB`) before the socket write. Multithreaded entrypoints only enqueue under a mutex; disk migrate/refill runs on a shared worker pool sized by `buffer_threads` (also the TCP in-flight write depth). Drops use `buffer_full` / `too_large` only after every enabled tier is full. `buffer_memory 0` keeps the legacy one-slot `busy`/`disconnected` behavior. Gauge: `alligator_log_channel_buffer_bytes{channel,tier}`.
 
 - **system / ttl:** `system { ttl <time>; }` (JSON `"system": { "ttl": … }`) overrides host-metric TTL on `system_carg`. Global `ttl` still inherits into `system_carg` (with floor **600s**) unless `system { ttl }` was set. Default remains **600s**; values `< 600` (including `≤ 0`) clamp to 600 so slow collectors (e.g. `packages` ~5m) do not expire between scrapes. `cadvisor` keeps its own carg TTL.
 
-## 3.0.1
+## 3.0.2
 
 - **system / wireguard:** WireGuard metrics are no longer collected under
   `network`. Enable them explicitly with `system { wireguard; }`. The genetlink
   `WG_CMD_GET_DEVICE` dump autoloads the kernel `wireguard` module, so the
   collector is opt-in like `wifi` / `ethtool`.
+
+## 3.0.1
 
 - **metrictree / logging:** OTLP (and any) metric-tree serialize no longer
   self-deadlocks when a name transform logs at INFO. Serialize holds the tree
