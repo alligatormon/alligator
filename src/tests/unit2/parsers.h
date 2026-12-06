@@ -68,6 +68,8 @@ void dynatrace_response_catch(char *metrics, size_t size, context_arg *carg);
 void redis_query(char *metrics, size_t size, context_arg *carg);
 void redis_handler(char *metrics, size_t size, context_arg *carg);
 void redis_latency_stat_handler(char *metrics, size_t size, context_arg *carg);
+void redis_keysdump(char *metrics, size_t size, context_arg *carg);
+void clickhouse_custom_execute_handler(char *metrics, size_t size, context_arg *carg);
 void patroni_cluster_handler(char *metrics, size_t size, context_arg *carg);
 void json_handler(char *metrics, size_t size, context_arg *carg);
 void named_handler(char *metrics, size_t size, context_arg *carg);
@@ -5086,6 +5088,71 @@ void api_test_parser_redis_latency_stat()
     redis_latency_stat_handler(latency_body, strlen(latency_body), carg);
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, carg->parser_status);
     metric_test_run(CMP_EQUAL, "redis_latency_stat_seconds{operation=\"cmd\"}", "redis_latency_stat_seconds", 5);
+    free(carg);
+}
+
+void api_test_parser_redis_keysdump_hostile_array()
+{
+    context_arg *carg = calloc(1, sizeof(*carg));
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, carg);
+    char body[] = "*999999999999999\r\n";
+    redis_keysdump(body, strlen(body), carg);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, carg->parser_status);
+    free(carg);
+}
+
+void api_test_parser_redis_keysdump_embedded_nul()
+{
+    context_arg *carg = calloc(1, sizeof(*carg));
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, carg);
+    /* Embedded NUL before CRLF: strcspn/strspn would not advance without redis_advance_line */
+    static const char body[] = "*\x01\r\n\0";
+    redis_keysdump((char *)body, sizeof(body) - 1, carg);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, carg->parser_status);
+    free(carg);
+}
+
+void api_test_parser_redis_keysdump_huge_declared_count()
+{
+    context_arg *carg = calloc(1, sizeof(*carg));
+    query_node qn;
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, carg);
+    memset(&qn, 0, sizeof(qn));
+    qn.expr = "ut_keys";
+    carg->data = &qn;
+    strlcpy(carg->host, "127.0.0.1", sizeof(carg->host));
+    strlcpy(carg->port, "16379", sizeof(carg->port));
+    /* Declared array is huge; only one key line is present — must cap scan and return */
+    char body[] = "*999999999999999\r\n$4\r\nkey1\r\n";
+    redis_keysdump(body, strlen(body), carg);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, carg->parser_status);
+    free(carg);
+}
+
+void api_test_parser_clickhouse_custom_blank_line()
+{
+    context_arg *carg = calloc(1, sizeof(*carg));
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, carg);
+    query_node qn;
+    memset(&qn, 0, sizeof(qn));
+    carg->data = &qn;
+    char body[] = "m\t\nInt64\n\n42\n";
+    clickhouse_custom_execute_handler(body, strlen(body), carg);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, carg->parser_status);
+    free(carg);
+}
+
+void api_test_parser_clickhouse_custom_wider_data_row()
+{
+    context_arg *carg = calloc(1, sizeof(*carg));
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, carg);
+    query_node qn;
+    memset(&qn, 0, sizeof(qn));
+    carg->data = &qn;
+    /* Header names two columns; data row has an extra tab field — must not spin */
+    char body[] = "a\tb\nInt64\tInt64\n1\t2\textra\n";
+    clickhouse_custom_execute_handler(body, strlen(body), carg);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, carg->parser_status);
     free(carg);
 }
 

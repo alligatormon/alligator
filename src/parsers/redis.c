@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <stdint.h>
 #include <string.h>
 #include "common/selector.h"
 #include "metric/namespace.h"
@@ -12,6 +13,34 @@
 #include "main.h"
 
 #define REDIS_NAME_SIZE 100
+#define REDIS_KEYSDUMP_MAX_KEYS 65536
+
+static void redis_advance_line(char *metrics, size_t size, uint64_t *i)
+{
+	uint64_t before = *i;
+
+	*i += strcspn(metrics + *i, "\r\n");
+	*i += strspn(metrics + *i, "\r\n");
+	if (*i == before && *i < size)
+		(*i)++;
+}
+
+static uint64_t redis_keysdump_count_keys(char *metrics, size_t size)
+{
+	uint64_t n = 0;
+
+	for (uint64_t i = 0; i < size;) {
+		uint64_t endline = strcspn(metrics + i, "\r\n");
+		char field[REDIS_NAME_SIZE];
+		size_t field_copy = endline < (sizeof(field) - 1) ? endline : (sizeof(field) - 1);
+
+		strlcpy(field, metrics + i, field_copy + 1);
+		if ((*field != '$') && (*field != '*'))
+			n++;
+		redis_advance_line(metrics, size, &i);
+	}
+	return n;
+}
 
 void redis_keys_free(char **redis_keys)
 {
@@ -89,16 +118,40 @@ void redis_keysdump(char *metrics, size_t size, context_arg *carg)
 	uint64_t copysize;
 	char field[REDIS_NAME_SIZE];
 
-	uint64_t num_elements = strtoull(metrics+1, NULL, 10);
-	if (!num_elements)
-	{
-		carglog(carg, L_WARN, "num of elements %"u64", error\n", num_elements);
+	if (size < 2 || metrics[0] != '*') {
+		carglog(carg, L_WARN, "redis: KEYS dump missing array prefix\n");
+		string_free(get_query);
 		return;
 	}
-	char **redis_keys = calloc(1, (num_elements + 1) * sizeof(void*));
+	char *num_end = NULL;
+	uint64_t num_elements = strtoull(metrics + 1, &num_end, 10);
+	if (num_end == metrics + 1) {
+		carglog(carg, L_WARN, "redis: KEYS dump invalid array length\n");
+		string_free(get_query);
+		return;
+	}
+	uint64_t keys_in_buf = redis_keysdump_count_keys(metrics, size);
+	uint64_t alloc_keys = keys_in_buf;
+	if (alloc_keys > REDIS_KEYSDUMP_MAX_KEYS)
+		alloc_keys = REDIS_KEYSDUMP_MAX_KEYS;
+	if (!alloc_keys) {
+		carglog(carg, L_WARN, "redis: KEYS dump empty key list (declared %"u64")\n", num_elements);
+		string_free(get_query);
+		return;
+	}
+	if (alloc_keys > SIZE_MAX / sizeof(char *) - 2) {
+		carglog(carg, L_WARN, "redis: KEYS dump allocation overflow\n");
+		string_free(get_query);
+		return;
+	}
+	char **redis_keys = calloc((size_t)alloc_keys + 1, sizeof(char *));
+	if (!redis_keys) {
+		string_free(get_query);
+		return;
+	}
 	uint64_t j = 0;
 
-	for (uint64_t i = 0; i < size;)
+	for (uint64_t i = 0; i < size && j < alloc_keys;)
 	{
 		uint64_t endline = strcspn(metrics + i, "\r\n");
 		uint64_t cur = i;
@@ -118,8 +171,7 @@ void redis_keysdump(char *metrics, size_t size, context_arg *carg)
 
 		redis_keys[j] = 0;
 
-		i += endline;
-		i += strspn(metrics + i, "\r\n");
+		redis_advance_line(metrics, size, &i);
 	}
 
 	string_cat(get_query, "\r\n", 2);
@@ -197,7 +249,13 @@ void redis_queries_foreach(void *funcarg, void* arg)
 	{
 		size_t expr_size = strlen(qn->expr);
 		size_t num_elements = selector_count_field(qn->expr, " \t", expr_size);
-		char **redis_keys = calloc(1, (num_elements + 1) * sizeof(void*));
+		if (!num_elements || num_elements > SIZE_MAX / sizeof(char *) - 2) {
+			carglog(carg, L_WARN, "redis: query key list size invalid (%zu)\n", num_elements);
+			return;
+		}
+		char **redis_keys = calloc(num_elements + 1, sizeof(char *));
+		if (!redis_keys)
+			return;
 		uint64_t j = 0;
 		for (uint64_t i = 5; i < expr_size; j++)
 		{

@@ -44,6 +44,10 @@
 #define NFTA_OBJ_USERDATA 8
 #endif
 
+#ifndef NLA_TYPE_MASK
+#define NLA_TYPE_MASK 0x3fff
+#endif
+
 #define ALLIGATOR_NFT_REJECT -10
 #define ALLIGATOR_NFT_REDIRECT -11
 #define ALLIGATOR_NFT_DUP -12
@@ -158,7 +162,7 @@ uint16_t nl_get_len(char data[]) {
 	return to_uint16(data);
 }
 uint16_t nl_get_type(char data[]) {
-	return to_uint16(data+2);
+	return to_uint16(data+2) & NLA_TYPE_MASK;
 }
 
 char* nl_get_data(char data[]) {
@@ -1527,7 +1531,7 @@ void nftables_send_query(int setfd, uint16_t nlmsg_type, int nlmsg_flags, uint32
 					if (!nftmsg->nlattr.nla_len)
 						break;
 					labels_hash_insert_nocache(label_expression, "handler", "nftables");
-					uint16_t itype = nftmsg->nlattr.nla_type;
+					uint16_t itype = nftmsg->nlattr.nla_type & NLA_TYPE_MASK;
 					if (itype == NFTA_RULE_TABLE) {
 						nla_copy_string(table, sizeof(table), nftmsg, 0);
 						labels_hash_insert_nocache(label_expression, "table", table);
@@ -1556,31 +1560,36 @@ void nftables_send_query(int setfd, uint16_t nlmsg_type, int nlmsg_flags, uint32
 
 					if (nftmsg->nlattr.nla_len == 0)
 						break;
-					if (nftmsg->nlattr.nla_type > 65)
+					if ((nftmsg->nlattr.nla_type & NLA_TYPE_MASK) > 65)
 						break;
 					i += NLA_ALIGN(nftmsg->nlattr.nla_len);
 				}
 
-				string *expstr = nft_expression_deserialize(expression);
-				char *verdict_str = nft_get_verdict_by_id(verdict);
-				metric_label_value_validator_normalizer(userdata, strlen(userdata));
-				labels_hash_insert_nocache(label_expression, "userdata", userdata);
-				labels_hash_insert_nocache(label_expression, "verdict", verdict_str);
+				if (expression) {
+					string *expstr = nft_expression_deserialize(expression);
+					char *verdict_str = nft_get_verdict_by_id(verdict);
+					metric_label_value_validator_normalizer(userdata, strlen(userdata));
+					labels_hash_insert_nocache(label_expression, "userdata", userdata);
+					labels_hash_insert_nocache(label_expression, "verdict", verdict_str);
 
-				alligator_ht *bytes_expressions = labels_dup(label_expression);
-				alligator_ht *addrsize_expressions = labels_dup(label_expression);
-				alligator_ht *port_expressions = labels_dup(label_expression);
-				metric_add("firewall_packets_total", label_expression, &expression->packets, DATATYPE_UINT, ac->cadvisor_carg);
-				metric_add("firewall_bytes_total", bytes_expressions, &expression->bytes, DATATYPE_UINT, ac->cadvisor_carg);
-				metric_add("nfset_address_total", addrsize_expressions, &expression->addrsize, DATATYPE_UINT, ac->cadvisor_carg);
-				metric_add("nfset_ports_total", port_expressions, &expression->portsize, DATATYPE_UINT, ac->cadvisor_carg);
+					alligator_ht *bytes_expressions = labels_dup(label_expression);
+					alligator_ht *addrsize_expressions = labels_dup(label_expression);
+					alligator_ht *port_expressions = labels_dup(label_expression);
+					metric_add("firewall_packets_total", label_expression, &expression->packets, DATATYPE_UINT, ac->cadvisor_carg);
+					metric_add("firewall_bytes_total", bytes_expressions, &expression->bytes, DATATYPE_UINT, ac->cadvisor_carg);
+					metric_add("nfset_address_total", addrsize_expressions, &expression->addrsize, DATATYPE_UINT, ac->cadvisor_carg);
+					metric_add("nfset_ports_total", port_expressions, &expression->portsize, DATATYPE_UINT, ac->cadvisor_carg);
 
-				carglog(ac->system_carg, L_INFO, "table '%s', chain: '%s', userdata: '%s', expr: '%s', packets %lu, bytes %lu, verdict '%s'\n", table, chain, userdata, expstr->s, expression->packets, expression->bytes, verdict_str);
+					carglog(ac->system_carg, L_INFO, "table '%s', chain: '%s', userdata: '%s', expr: '%s', packets %lu, bytes %lu, verdict '%s'\n", table, chain, userdata, expstr ? expstr->s : "", expression->packets, expression->bytes, verdict_str);
 
-				if (expstr)
-					string_free(expstr);
-                string_tokens_free(expression->tokens);
-				free(expression);
+					if (expstr)
+						string_free(expstr);
+					string_tokens_free(expression->tokens);
+					free(expression);
+				} else {
+					labels_hash_free(label_expression);
+					carglog(ac->system_carg, L_TRACE, "nftables: rule without expressions table '%s' chain '%s'\n", table, chain);
+				}
 			}
 			else if (((i8type & NFT_MSG_GETSET) == i8type) && !is_setelem) {
 				char table[1024];
@@ -1589,7 +1598,7 @@ void nftables_send_query(int setfd, uint16_t nlmsg_type, int nlmsg_flags, uint32
 				for (uint64_t i = 0; i + 20 < dt_size;)
 				{
 					nftable_struct *nftmsg = (nftable_struct*)(dtchar + i);
-					uint16_t itype = nftmsg->nlattr.nla_type;
+					uint16_t itype = nftmsg->nlattr.nla_type & NLA_TYPE_MASK;
 					if (!nftmsg->nlattr.nla_len)
 						break;
 					if (itype == NFTA_RULE_TABLE)
@@ -1637,7 +1646,7 @@ void nftables_send_query(int setfd, uint16_t nlmsg_type, int nlmsg_flags, uint32
 
 					if (nftmsg->nlattr.nla_len == 0)
 						break;
-					if (nftmsg->nlattr.nla_type > 65)
+					if ((nftmsg->nlattr.nla_type & NLA_TYPE_MASK) > 65)
 						break;
 					i += NLA_ALIGN(nftmsg->nlattr.nla_len);
 				}
@@ -1690,7 +1699,7 @@ void nftables_send_query(int setfd, uint16_t nlmsg_type, int nlmsg_flags, uint32
 				for (uint64_t i = 0; i + 20 < dt_size;)
 				{
 					nftable_struct *nftmsg = (nftable_struct*)(dtchar + i);
-					uint16_t itype = nftmsg->nlattr.nla_type;
+					uint16_t itype = nftmsg->nlattr.nla_type & NLA_TYPE_MASK;
 					uint16_t ilen = nftmsg->nlattr.nla_len;
 					if (!ilen)
 						break;
@@ -1776,7 +1785,7 @@ void nftables_send_query(int setfd, uint16_t nlmsg_type, int nlmsg_flags, uint32
 				for (uint64_t i = 0; i + 20 < dt_size;)
 				{
 					nftable_struct *nftmsg = (nftable_struct*)(dtchar + i);
-					uint16_t itype = nftmsg->nlattr.nla_type;
+					uint16_t itype = nftmsg->nlattr.nla_type & NLA_TYPE_MASK;
 					if (!nftmsg->nlattr.nla_len)
 						break;
 					if (itype == NFTA_OBJ_TABLE) {

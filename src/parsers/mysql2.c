@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
@@ -876,7 +877,7 @@ static int mysql2_skip_lenenc_str(uint8_t **pp, uint8_t *end)
 		return 0;
 	}
 	uint64_t len = mysql2_read_lei_safe(pp, end);
-	if (*pp + len > end)
+	if (len > (uint64_t)(end - *pp))
 		return -1;
 	*pp += (size_t)len;
 	return 0;
@@ -891,7 +892,7 @@ static char *mysql2_dup_lenenc_str(uint8_t **pp, uint8_t *end)
 		return strdup("");
 	}
 	uint64_t len = mysql2_read_lei_safe(pp, end);
-	if (*pp + len > end)
+	if (len > (uint64_t)(end - *pp) || len > SIZE_MAX - 1)
 		return NULL;
 	char *s = malloc(len + 1);
 	if (!s)
@@ -935,7 +936,7 @@ static int mysql2_column_def_type_flags(const uint8_t *payload, size_t pkt_len, 
 	uint64_t fixed_len = mysql2_read_lei_safe(&p, end);
 	if (fixed_len < 0x0c)
 		return 0;
-	if (p + 0x0c > end)
+	if ((size_t)(end - p) < 0x0c)
 		return 0;
 
 	p += 2; /* charset */

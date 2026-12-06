@@ -4905,6 +4905,11 @@ static void run_parser_suites(char **argv)
     api_test_parser_redis_and_dynatrace();
     api_test_parser_redis_info();
     api_test_parser_redis_latency_stat();
+    api_test_parser_redis_keysdump_hostile_array();
+    api_test_parser_redis_keysdump_embedded_nul();
+    api_test_parser_redis_keysdump_huge_declared_count();
+    api_test_parser_clickhouse_custom_blank_line();
+    api_test_parser_clickhouse_custom_wider_data_row();
     api_test_parser_redis_query();
     api_test_parser_patroni_cluster_lag_bytes();
     api_test_parser_json_and_named();

@@ -278,21 +278,21 @@ void clickhouse_columns_handler(char *metrics, size_t size, context_arg *carg)
 		char test[255];
 		cur = strcspn(metrics+i, "\t");
 		data_compressed_bytes = atoll(metrics+i);
-		strlcpy(test, metrics+i, cur+1);
+		strlcpy(test, metrics+i, sizeof(test));
 		//printf("(%lld/%zu) {%s/%s} 1 atoll from %s, result: %lld\n", i, size, database, table, test, data_compressed_bytes);
 		cur++;
 		i+=cur;
 
 		cur = strcspn(metrics+i, "\t");
 		data_uncompressed_bytes = atoll(metrics+i);
-		strlcpy(test, metrics+i, cur+1);
+		strlcpy(test, metrics+i, sizeof(test));
 		//printf("(%lld/%zu) {%s/%s} 2 atoll from %s, result: %lld\n", i, size, database, table, test, data_uncompressed_bytes);
 		cur++;
 		i+=cur;
 
 		cur = strcspn(metrics+i, "\n");
 		marks_bytes = atoll(metrics+i);
-		strlcpy(test, metrics+i, cur+1);
+		strlcpy(test, metrics+i, sizeof(test));
 		//printf("(%lld/%zu) {%s/%s} 3 atoll from %s, result: %lld\n", i, size, database, table, test, marks_bytes);
 		cur++;
 		i+=cur;
@@ -693,7 +693,13 @@ void clickhouse_custom_execute_handler(char *metrics, size_t size, context_arg *
 	query_node *qn = carg->data;
 	//char *colname = NULL;
 	uint64_t columns_count = selector_count_field(metrics, "\t\n", strcspn(metrics, "\n"));
+	if (!columns_count) {
+		carglog(carg, L_WARN, "clickhouse: custom TSV header has no columns\n");
+		return;
+	}
 	ch_columns_types *column_types = calloc(columns_count, sizeof(*column_types));
+	if (!column_types)
+		return;
 
 	while (cur < size) {
 		alligator_ht *hash = alligator_ht_init(NULL);
@@ -702,9 +708,9 @@ void clickhouse_custom_execute_handler(char *metrics, size_t size, context_arg *
 			labels_hash_insert_nocache(hash, "dbname", carg->ns);
 
 		uint64_t end = strcspn(metrics + cur, "\n") + cur;
-		for (uint64_t i = 0; cur < end; i++) {
+		for (uint64_t i = 0; cur < end && i < columns_count; i++) {
 			uint64_t word_end = strcspn(metrics + cur, "\n\t");
-			strlcpy(ch_field, metrics + cur, word_end + 1);
+			strlcpy(ch_field, metrics + cur, sizeof(ch_field));
 
 			cur += word_end + 1;
 
@@ -769,6 +775,13 @@ void clickhouse_custom_execute_handler(char *metrics, size_t size, context_arg *
 			labels_hash_free(hash);
 			qn->labels = NULL;
 		}
+
+		if (cur < end)
+			cur = end;
+		if (cur < size && metrics[cur] == '\n')
+			cur++;
+		else if (cur == end && end < size)
+			cur++;
 	}
 	ch_columns_types_free(column_types, columns_count);
 	carg->parser_status = 1;
