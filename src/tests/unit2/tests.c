@@ -4907,6 +4907,7 @@ static void run_parser_suites(char **argv)
     api_test_parser_redis_latency_stat();
     api_test_parser_redis_keysdump_hostile_array();
     api_test_parser_redis_keysdump_embedded_nul();
+    api_test_parser_bounds_strlcpy_and_embedded_nul();
     api_test_parser_redis_keysdump_huge_declared_count();
     api_test_parser_clickhouse_custom_blank_line();
     api_test_parser_clickhouse_custom_wider_data_row();
@@ -5564,6 +5565,7 @@ static void run_helpers_and_events_suites(void)
     test_config_plain_grok_mtail_chromecdp_blocks();
     test_config_plain_aggregate_rich_variants();
     test_config_plain_aggregate_url_with_equals();
+    test_config_plain_long_word_tokenizer_bounds();
     test_config_plain_probe_scheduler_variants();
     test_config_plain_log_scalars_block();
     test_config_plain_extra_blocks_batch();

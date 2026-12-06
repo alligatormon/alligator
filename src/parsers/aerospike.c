@@ -112,50 +112,62 @@ static void aerospike_plain_parse(char *text, uint64_t size, char *sep, char *nl
 		tmp += strspn(tmp, nlsep);
 		next = strcspn(tmp, sep);
 
-		copysize = next + 1 + psize > AEROSPIKE_METRIC_SIZE ? AEROSPIKE_METRIC_SIZE : next;
-		strlcpy(metric_name + psize, tmp, copysize + 1);
-		metric_name_normalizer(metric_name + psize, copysize);
-
-		tmp += next;
-		tmp += strspn(tmp, sep);
-
-		next = strcspn(tmp, nlsep);
-		copysize = next > AEROSPIKE_METRIC_SIZE ? AEROSPIKE_METRIC_SIZE : next;
-
-		rc = metric_value_validator(tmp, copysize);
-		if (rc == DATATYPE_INT)
 		{
-			int64_t val = strtoll(tmp, NULL, 10);
-			uint64_t uval;
+			size_t name_room = sizeof(metric_name) > psize ? sizeof(metric_name) - psize : 0;
+			size_t name_copy = 0;
+			int name_ok = 0;
 
-			if (val < 0) {
-				aerospike_metric_set(carg, metric_name);
-				metric_add_auto(metric_name, &val, DATATYPE_INT, carg);
-			} else {
-				uval = (uint64_t)val;
-				aerospike_kbytes_to_bytes(metric_name, &uval);
-				aerospike_metric_set(carg, metric_name);
-				metric_add_auto(metric_name, &uval, DATATYPE_UINT, carg);
+			if (name_room > 0) {
+				name_copy = next < name_room ? next : name_room - 1;
+				name_ok = next < name_room;
 			}
-		}
-		else if (rc == DATATYPE_UINT)
-		{
-			uint64_t val = strtoull(tmp, NULL, 10);
-			aerospike_kbytes_to_bytes(metric_name, &val);
-			aerospike_metric_set(carg, metric_name);
-			metric_add_auto(metric_name, &val, DATATYPE_UINT, carg);
-		}
-		else if (rc == DATATYPE_DOUBLE)
-		{
-			double dval = strtod(tmp, NULL);
-			size_t mlen = strlen(metric_name);
 
-			if (mlen >= 7 && !strcmp(metric_name + mlen - 7, "_kbytes")) {
-				memcpy(metric_name + mlen - 7, "_bytes", 7);
-				dval *= 1024.0;
+			memcpy(metric_name + psize, tmp, name_copy);
+			metric_name[psize + name_copy] = 0;
+			copysize = name_copy;
+			metric_name_normalizer(metric_name + psize, copysize);
+
+			tmp += next;
+			tmp += strspn(tmp, sep);
+
+			next = strcspn(tmp, nlsep);
+			copysize = next > AEROSPIKE_METRIC_SIZE ? AEROSPIKE_METRIC_SIZE : next;
+
+			rc = metric_value_validator(tmp, copysize);
+			if (name_ok && rc == DATATYPE_INT)
+			{
+				int64_t val = strtoll(tmp, NULL, 10);
+				uint64_t uval;
+
+				if (val < 0) {
+					aerospike_metric_set(carg, metric_name);
+					metric_add_auto(metric_name, &val, DATATYPE_INT, carg);
+				} else {
+					uval = (uint64_t)val;
+					aerospike_kbytes_to_bytes(metric_name, &uval);
+					aerospike_metric_set(carg, metric_name);
+					metric_add_auto(metric_name, &uval, DATATYPE_UINT, carg);
+				}
 			}
-			aerospike_metric_set(carg, metric_name);
-			metric_add_auto(metric_name, &dval, DATATYPE_DOUBLE, carg);
+			else if (name_ok && rc == DATATYPE_UINT)
+			{
+				uint64_t val = strtoull(tmp, NULL, 10);
+				aerospike_kbytes_to_bytes(metric_name, &val);
+				aerospike_metric_set(carg, metric_name);
+				metric_add_auto(metric_name, &val, DATATYPE_UINT, carg);
+			}
+			else if (name_ok && rc == DATATYPE_DOUBLE)
+			{
+				double dval = strtod(tmp, NULL);
+				size_t mlen = strlen(metric_name);
+
+				if (mlen >= 7 && !strcmp(metric_name + mlen - 7, "_kbytes")) {
+					memcpy(metric_name + mlen - 7, "_bytes", 7);
+					dval *= 1024.0;
+				}
+				aerospike_metric_set(carg, metric_name);
+				metric_add_auto(metric_name, &dval, DATATYPE_DOUBLE, carg);
+			}
 		}
 		prev = tmp;
 	}

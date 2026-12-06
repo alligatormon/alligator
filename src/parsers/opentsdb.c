@@ -49,16 +49,18 @@ void opentsdb_handler(char *metrics, size_t size, context_arg *carg)
 		char *latency = strstr(tname, "latency_");
 		if (latency)
 		{
-			//snprintf(metricname, latency - tname + 9, "opentsdb_%s", tname);
-			strlcpy(metricname+9, tname, latency - tname);
+			size_t prefix_len = (size_t)(latency - tname);
+			size_t n = prefix_len < sizeof(metricname) - 10 ? prefix_len : sizeof(metricname) - 10;
+
+			memcpy(metricname + 9, tname, n);
+			metricname[9 + n] = '\0';
 			char *latencyname = latency+8;
 			opentsdb_metric_set(carg, metricname);
 			metric_add_labels(metricname, &tvalue, DATATYPE_INT, carg, "latency", latencyname);
 		}
 		else
 		{
-			size_t tname_size = strlen(tname);
-			strlcpy(metricname+9, tname, tname_size + 1);
+			strlcpy(metricname + 9, tname, sizeof(metricname) - 9);
 			opentsdb_metric_set(carg, metricname);
 			metric_add_auto(metricname, &tvalue, DATATYPE_INT, carg);
 		}

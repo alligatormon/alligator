@@ -19,6 +19,7 @@
 #include "main.h"
 #include "bpf/bpf.h"
 #include "common/pw.h"
+#include "common/url.h"
 #include "common/selector.h"
 #include "common/rpm.h"
 #include "system/common.h"
@@ -162,6 +163,20 @@ void get_disk()
 		print_mount(fs);
 
 	endmntent(fp);
+}
+
+static int linux_procfs_path_join(char *buf, size_t bufsz, const char *suffix)
+{
+	int n;
+
+	if (!buf || bufsz == 0 || !ac || !ac->system_procfs || !suffix)
+		return -1;
+	if (!filesystem_path_is_safe(ac->system_procfs))
+		return -1;
+	n = snprintf(buf, bufsz, "%s/%s", ac->system_procfs, suffix);
+	if (n < 0 || (size_t)n >= bufsz)
+		return -1;
+	return 0;
 }
 
 /* Split "key value..." from a procfs line. strip_colon copies dest size i (drops
@@ -669,7 +684,12 @@ void get_netstat_statistics(char *ns_file)
 		size_t body_size = strlen(bufbody);
 
 		header_update = strcspn(bufheader, " \t");
-		strlcpy(proto, bufheader, header_update);
+		{
+			size_t n = header_update < sizeof(proto) - 1 ? header_update : sizeof(proto) - 1;
+
+			memcpy(proto, bufheader, n);
+			proto[n] = 0;
+		}
 		header_update += strspn(bufheader+header_update, " \t");
 		header_index = header_update;
 
@@ -678,7 +698,12 @@ void get_netstat_statistics(char *ns_file)
 		for (; header_index<header_size && body_index<body_size; )
 		{
 			header_update = strcspn(bufheader+header_index, " \t\n");
-			strlcpy(buf, bufheader+header_index, header_update+1);
+			{
+				size_t n = header_update < sizeof(buf) - 1 ? header_update : sizeof(buf) - 1;
+
+				memcpy(buf, bufheader + header_index, n);
+				buf[n] = 0;
+			}
 			header_update += strspn(bufheader+header_index+header_update, " \t\n");
 			header_index += header_update;
 
@@ -697,7 +722,9 @@ void get_netstat_statistics(char *ns_file)
 static int read_procfs_int_fields(const char *relpath, int64_t *out, int maxn)
 {
 	char path[512];
-	snprintf(path, sizeof(path), "%s/%s", ac->system_procfs, relpath);
+
+	if (linux_procfs_path_join(path, sizeof(path), relpath) != 0)
+		return 0;
 	FILE *fd = fopen(path, "r");
 	if (!fd)
 		return 0;
@@ -803,8 +830,11 @@ void get_disk_io_stat()
 			stat[j] = val;
 			if ( j == 2 )
 			{
-				int64_t offset = strcspn(buf+i, " \t")+1;
-				strlcpy(devname, buf+i, offset);
+				size_t devlen = strcspn(buf + i, " \t");
+				size_t n = devlen < sizeof(devname) - 1 ? devlen : sizeof(devname) - 1;
+
+				memcpy(devname, buf + i, n);
+				devname[n] = 0;
 			}
 			i += strcspn(buf+i, " \t");
 		}
@@ -973,16 +1003,31 @@ void get_mdadm()
 		int64_t vl = 1;
 		int64_t nvl = 0;
 		uint64_t pt;
-		strlcpy(name, str1, tmp-str1+1);
+		{
+			size_t n = (size_t)(tmp - str1) < sizeof(name) - 1 ? (size_t)(tmp - str1) : sizeof(name) - 1;
+
+			memcpy(name, str1, n);
+			name[n] = 0;
+		}
 
 		tmp += 3;
 		pt = strcspn(tmp, " ");
-		strlcpy(status, tmp, pt+1);
+		{
+			size_t n = pt < sizeof(status) - 1 ? pt : sizeof(status) - 1;
+
+			memcpy(status, tmp, n);
+			status[n] = 0;
+		}
 		tmp += pt;
 		tmp += strspn(tmp, " ");
 
 		pt = strcspn(tmp, " ");
-		strlcpy(level, tmp, pt+1);
+		{
+			size_t n = pt < sizeof(level) - 1 ? pt : sizeof(level) - 1;
+
+			memcpy(level, tmp, n);
+			level[n] = 0;
+		}
 		tmp += pt;
 		tmp += strspn(tmp, " ");
 		//printf("name is '%s', status is '%s', level is '%s'\n", name, status, level);
@@ -992,7 +1037,12 @@ void get_mdadm()
 		while (*tmp)
 		{
 			pt = strcspn(tmp, " [\n");
-			strlcpy(dev, tmp, pt+1);
+			{
+				size_t n = pt < sizeof(dev) - 1 ? pt : sizeof(dev) - 1;
+
+				memcpy(dev, tmp, n);
+				dev[n] = 0;
+			}
 			tmp += pt;
 			tmp += strspn(tmp, " [1234567890]\n");
 			//printf("dev '%s'\n", dev);
@@ -1388,7 +1438,13 @@ void get_smart_info()
 		if (isdigit(buf[cur+len-2]))
 			continue;
 
-		strlcpy(dev+5, buf+cur, len);
+		{
+			size_t devlen = strcspn(buf + cur, " \t\n");
+			size_t n = devlen < sizeof(dev) - 6 ? devlen : sizeof(dev) - 6;
+
+			memcpy(dev + 5, buf + cur, n);
+			dev[5 + n] = 0;
+		}
 		get_ata_smart_info(dev);
 	}
 	fclose(fd);
@@ -1416,8 +1472,13 @@ void get_buddyinfo()
 
 		char *cur = buf + 5;
 		char *tmp;
-		size_t node_size = strcspn(cur, " ,\t");
-		strlcpy(node, cur, node_size+1);
+		{
+			size_t node_size = strcspn(cur, " ,\t");
+			size_t n = node_size < sizeof(node) - 1 ? node_size : sizeof(node) - 1;
+
+			memcpy(node, cur, n);
+			node[n] = 0;
+		}
 
 		tmp = strstr(cur, "zone");
 		if (!tmp)
@@ -1426,7 +1487,12 @@ void get_buddyinfo()
 		cur = tmp + 4;
 		cur += strspn(cur, " \t");
 		size_t zone_size = strcspn(cur, " \t");
-		strlcpy(zone, cur, zone_size+1);
+		{
+			size_t n = zone_size < sizeof(zone) - 1 ? zone_size : sizeof(zone) - 1;
+
+			memcpy(zone, cur, n);
+			zone[n] = 0;
+		}
 
 		cur += zone_size;
 
@@ -1456,7 +1522,6 @@ void system_get_kernel_version(int8_t platform)
 
 	char buf[1000];
 	char *cur;
-	size_t version_size;
 	char version[255];
 
 	if (!fgets(buf, 1000, fd))
@@ -1473,8 +1538,13 @@ void system_get_kernel_version(int8_t platform)
 	}
 	cur += strcspn(cur+7, " \t") + 7;
 	cur += strspn(cur, " \t");
-	version_size = strcspn(cur, " \t");
-	strlcpy(version, cur, version_size+1);
+	{
+		size_t version_size = strcspn(cur, " \t");
+		size_t n = version_size < sizeof(version) - 1 ? version_size : sizeof(version) - 1;
+
+		memcpy(version, cur, n);
+		version[n] = 0;
+	}
 	int64_t vl = 1;
 	if (platform == PLATFORM_BAREMETAL)
 		metric_add_labels2("kernel_version", &vl, DATATYPE_INT, ac->system_carg, "version", version, "platform", "bare-metal");
@@ -1493,10 +1563,9 @@ void system_get_kernel_version(int8_t platform)
 
     uint8_t i = 0;
     char *p = version;
-	while (*p) {
+	while (*p && i < sizeof(ac->kernel_version)) {
 		if (isdigit(*p)) {
-			ac->kernel_version[i] = strtol(p, &p, 10);
-			i++;
+			ac->kernel_version[i++] = strtol(p, &p, 10);
 		} else {
 			p++;
 		}
@@ -1524,7 +1593,12 @@ void get_alligator_info()
 
 		int swap = strspn(tmp+i, " \t")+i;
 		int size = strcspn(tmp+swap, " \t");
-		strlcpy(val, tmp+swap, size+1);
+		{
+			size_t n = (size_t)size < sizeof(val) - 1 ? (size_t)size : sizeof(val) - 1;
+
+			memcpy(val, tmp+swap, n);
+			val[n] = 0;
+		}
 
 		ival = atoll(val);
 

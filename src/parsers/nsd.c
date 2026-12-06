@@ -47,10 +47,28 @@ void nsd_handler(char *metrics, size_t size, context_arg *carg)
 				}
 				++argindex;
 			}
-			strlcpy(tmp2, "nsd_", 5);
-			strlcpy(tmp2+4, tmp, lastdot-tmp);
-			metric_name_normalizer(tmp2, lastdot-tmp+1);
-			strlcpy(tmp3, pre_lastdot, lastdot-pre_lastdot);
+			strlcpy(tmp2, "nsd_", sizeof(tmp2));
+			{
+				size_t base_len;
+
+				if (lastdot > tmp)
+					base_len = (size_t)(lastdot - tmp) - 1;
+				else
+					base_len = strlen(tmp);
+				if (base_len >= sizeof(tmp2) - 4)
+					base_len = sizeof(tmp2) - 5;
+				memcpy(tmp2 + 4, tmp, base_len);
+				tmp2[4 + base_len] = 0;
+				metric_name_normalizer(tmp2, strlen(tmp2));
+			}
+			{
+				size_t lbl_len = (lastdot > pre_lastdot) ? (size_t)(lastdot - pre_lastdot) - 1 : 0;
+
+				if (lbl_len >= sizeof(tmp3))
+					lbl_len = sizeof(tmp3) - 1;
+				memcpy(tmp3, pre_lastdot, lbl_len);
+				tmp3[lbl_len] = 0;
+			}
 			namespace_metric_family_set(NULL, carg, tmp2, METRIC_TYPE_GAUGE, "NSD exported metric value.");
 			metric_add_labels(tmp2, &val, DATATYPE_UINT, carg, tmp3, lastdot);
 		}

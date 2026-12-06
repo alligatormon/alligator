@@ -477,8 +477,14 @@ void string_string_cat(string *str, string *src)
 
 void string_copy(string *dst, char *src, uint64_t src_len)
 {
+	if (!dst || !src)
+		return;
+
 	if (src_len >= dst->m)
 		string_new_size(dst, src_len);
+
+	if (src_len >= dst->m)
+		src_len = dst->m > 0 ? dst->m - 1 : 0;
 
 	memcpy(dst->s, src, src_len);
 	dst->l = src_len;
@@ -1026,37 +1032,49 @@ void plain_parse_family(char *text, uint64_t size, char *sep, char *nlsep, char 
 		tmp += strspn(tmp, nlsep);
 		next = strcspn(tmp, sep);
 
-		copysize = next+1+psize > PLAIN_METRIC_SIZE ? PLAIN_METRIC_SIZE : next;
-		strlcpy(metric_name+psize, tmp, copysize+1);
-		metric_name_normalizer(metric_name+psize, copysize);
-
-		tmp += next;
-		tmp += strspn(tmp, sep);
-
-		next = strcspn(tmp, nlsep);
-		copysize = next > PLAIN_METRIC_SIZE ? PLAIN_METRIC_SIZE : next;
-
-		int rc = metric_value_validator(tmp, copysize);
-		if (rc == DATATYPE_INT)
 		{
-			int64_t val = strtoll(tmp, NULL, 10);
-			if (family_cb)
-				family_cb(carg, metric_name, sizeof(metric_name));
-			metric_add_auto(metric_name, &val, rc, carg);
-		}
-		else if (rc == DATATYPE_UINT)
-		{
-			uint64_t val = strtoull(tmp, NULL, 10);
-			if (family_cb)
-				family_cb(carg, metric_name, sizeof(metric_name));
-			metric_add_auto(metric_name, &val, rc, carg);
-		}
-		else if (rc == DATATYPE_DOUBLE)
-		{
-			double val = strtod(tmp, NULL);
-			if (family_cb)
-				family_cb(carg, metric_name, sizeof(metric_name));
-			metric_add_auto(metric_name, &val, rc, carg);
+			size_t name_room = sizeof(metric_name) > psize ? sizeof(metric_name) - psize : 0;
+			size_t name_copy = 0;
+			int name_ok = 0;
+
+			if (name_room > 0) {
+				name_copy = next < name_room ? next : name_room - 1;
+				name_ok = next < name_room;
+			}
+
+			memcpy(metric_name + psize, tmp, name_copy);
+			metric_name[psize + name_copy] = 0;
+			copysize = name_copy;
+			metric_name_normalizer(metric_name+psize, copysize);
+
+			tmp += next;
+			tmp += strspn(tmp, sep);
+
+			next = strcspn(tmp, nlsep);
+			copysize = next > PLAIN_METRIC_SIZE ? PLAIN_METRIC_SIZE : next;
+
+			int rc = metric_value_validator(tmp, copysize);
+			if (name_ok && rc == DATATYPE_INT)
+			{
+				int64_t val = strtoll(tmp, NULL, 10);
+				if (family_cb)
+					family_cb(carg, metric_name, sizeof(metric_name));
+				metric_add_auto(metric_name, &val, rc, carg);
+			}
+			else if (name_ok && rc == DATATYPE_UINT)
+			{
+				uint64_t val = strtoull(tmp, NULL, 10);
+				if (family_cb)
+					family_cb(carg, metric_name, sizeof(metric_name));
+				metric_add_auto(metric_name, &val, rc, carg);
+			}
+			else if (name_ok && rc == DATATYPE_DOUBLE)
+			{
+				double val = strtod(tmp, NULL);
+				if (family_cb)
+					family_cb(carg, metric_name, sizeof(metric_name));
+				metric_add_auto(metric_name, &val, rc, carg);
+			}
 		}
 		prev = tmp;
 	}

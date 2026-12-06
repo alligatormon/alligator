@@ -710,7 +710,12 @@ void clickhouse_custom_execute_handler(char *metrics, size_t size, context_arg *
 		uint64_t end = strcspn(metrics + cur, "\n") + cur;
 		for (uint64_t i = 0; cur < end && i < columns_count; i++) {
 			uint64_t word_end = strcspn(metrics + cur, "\n\t");
-			strlcpy(ch_field, metrics + cur, sizeof(ch_field));
+			{
+				size_t n = word_end < sizeof(ch_field) - 1 ? word_end : sizeof(ch_field) - 1;
+
+				memcpy(ch_field, metrics + cur, n);
+				ch_field[n] = 0;
+			}
 
 			cur += word_end + 1;
 

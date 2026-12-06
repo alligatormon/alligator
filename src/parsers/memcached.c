@@ -12,6 +12,16 @@
 #include "main.h"
 #define MC_NAME_SIZE 255
 
+static void memcached_advance_line(char *metrics, size_t size, uint64_t *i)
+{
+	uint64_t before = *i;
+
+	*i += strcspn(metrics + *i, "\r\n");
+	*i += strspn(metrics + *i, "\r\n");
+	if (*i == before && *i < size)
+		(*i)++;
+}
+
 void memcached_query(char *metrics, size_t size, context_arg *carg)
 {
 	carglog(carg, L_TRACE, "memcached query result (%zu):\n'%s'\n", size, metrics);
@@ -126,8 +136,7 @@ void memcached_cachedump(char *metrics, size_t size, context_arg *carg)
 			}
 		}
 
-		i += endline;
-		i += strspn(metrics + i, "\r\n");
+		memcached_advance_line(metrics, size, &i);
 	}
 
 	string_cat(get_query, "\r\n", 2);
@@ -166,8 +175,7 @@ void memcached_stats_items(char *metrics, size_t size, context_arg *carg)
 			string_cat(slab_query, "\r\n", 2);
 		}
 
-		i += endline;
-		i += strspn(metrics + i, "\r\n");
+		memcached_advance_line(metrics, size, &i);
 	}
 
 	char *key = malloc(512);
@@ -462,9 +470,13 @@ void memcached_handler(char *metrics, size_t size, context_arg *carg)
 
 		cur += 5;
 		msize = strcspn(cur, " \t\r\n");
-		size_t key_copy = msize < (sizeof(stat_key) - 1) ? msize : (sizeof(stat_key) - 1);
-		strlcpy(stat_key, cur, key_copy + 1);
-		metric_name_normalizer(stat_key, key_copy);
+		{
+			size_t n = msize < sizeof(stat_key) - 1 ? msize : sizeof(stat_key) - 1;
+
+			memcpy(stat_key, cur, n);
+			stat_key[n] = 0;
+		}
+		metric_name_normalizer(stat_key, strlen(stat_key));
 
 		cur += msize;
 		msize = strspn(cur, " \t\r\n");
@@ -474,13 +486,18 @@ void memcached_handler(char *metrics, size_t size, context_arg *carg)
 		int rc = metric_value_validator(cur, msize);
 		if (rc != DATATYPE_INT && rc != DATATYPE_UINT && rc != DATATYPE_DOUBLE)
 		{
+			char *before = cur;
+
 			cur += msize;
+			if (cur == before && (size_t)(cur - metrics) < size)
+				cur++;
 			continue;
 		}
 
 		int64_t ival = 0;
 		uint64_t uval = 0;
 		double dval = 0;
+		char *val_start = cur;
 		char *after = cur;
 		if (rc == DATATYPE_DOUBLE)
 			dval = strtod(cur, &after);
@@ -489,6 +506,8 @@ void memcached_handler(char *metrics, size_t size, context_arg *carg)
 		else
 			uval = strtoull(cur, &after, 10);
 		cur = after;
+		if (cur == val_start && (size_t)(cur - metrics) < size)
+			cur++;
 
 		const memcached_stat_rule *rule = memcached_find_rule(stat_key);
 		if (!rule)

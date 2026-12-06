@@ -264,6 +264,7 @@ void cluster_aggregate_sync_handler(char *metrics, size_t size, context_arg *car
 	uint64_t ttl;
 	char *tmp = metrics;
 	size_t instance_size;
+	size_t copy_size;
 	r_time time_now = setrtime();
 
 	tmp = strstr(tmp, "locked:");
@@ -275,8 +276,9 @@ void cluster_aggregate_sync_handler(char *metrics, size_t size, context_arg *car
 	if (!tmp)
 		return;
 	instance_size = strcspn(tmp + 9, "\t");
-	size_t copy_size = instance_size < (sizeof(instance) - 1) ? instance_size : (sizeof(instance) - 1);
-	strlcpy(instance, tmp + 9, copy_size + 1);
+	copy_size = instance_size < sizeof(instance) - 1 ? instance_size : sizeof(instance) - 1;
+	memcpy(instance, tmp + 9, copy_size);
+	instance[copy_size] = 0;
 	tmp += 9 + instance_size;
 
 	tmp = strstr(tmp, "settime:");
@@ -306,9 +308,9 @@ void cluster_aggregate_sync_handler(char *metrics, size_t size, context_arg *car
 	if (!cn->shared_lock_instance)
 		cn->shared_lock_instance = string_new();
 
-	if (string_compare(cn->shared_lock_instance, instance, instance_size) || (settime < cn->shared_lock_set_time))
+	if (string_compare(cn->shared_lock_instance, instance, copy_size) || (settime < cn->shared_lock_set_time))
 	{
-		string_copy(cn->shared_lock_instance, instance, instance_size);
+		string_copy(cn->shared_lock_instance, instance, copy_size);
 		carglog(carg, L_DEBUG, "handler set primary %s\n", cn->shared_lock_instance->s);
 		cn->shared_lock_set_time = time_now.sec;
 		cn->ttl = time_now.sec + 60;

@@ -2184,6 +2184,13 @@ void test_url_parse_more_edges()
     assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "/", hi->query);
     url_free(hi);
 
+    char u_long_port[] = "http://example.org:123456789012345/metrics";
+    hi = parse_url(u_long_port, strlen(u_long_port));
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, hi);
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "12345", hi->port);
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "/metrics", hi->query);
+    url_free(hi);
+
     char u5[] = "unixgram:///var/run/chrony/chronyd.sock";
     hi = parse_url(u5, strlen(u5));
     assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, hi);
@@ -6670,6 +6677,74 @@ void test_config_plain_aggregate_url_with_equals()
     assert_equal_string(__FILE__, __FUNCTION__, __LINE__,
         "kafka://127.0.0.1:9094?security.protocol=SSL",
         json_string_value(json_object_get(agg, "url")));
+    json_decref(root);
+}
+
+void test_config_plain_long_word_tokenizer_bounds(void)
+{
+    const size_t inner_len = 1198;
+    size_t conf_sz = inner_len + 96;
+    char *conf = calloc(1, conf_sz);
+    size_t pos;
+    string *s;
+    char *json_s;
+    json_error_t error;
+    json_t *root;
+    json_t *system;
+    json_t *pf;
+    json_t *funcs;
+    const char *name;
+
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, conf);
+    pos = (size_t)snprintf(conf, conf_sz, "system {\n  perf_functions [");
+    memset(conf + pos, 'a', inner_len);
+    pos += inner_len;
+    snprintf(conf + pos, conf_sz - pos, "];\n}\n");
+
+    s = string_new();
+    string_cat(s, conf, strlen(conf));
+    free(conf);
+    json_s = config_plain_to_json(s);
+    string_free(s);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, json_s);
+
+    root = json_loads(json_s, 0, &error);
+    free(json_s);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, root);
+    system = json_object_get(root, "system");
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, system);
+    pf = json_object_get(system, "perf_functions");
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, pf);
+    funcs = json_object_get(pf, "functions");
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, funcs);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, json_array_size(funcs));
+    name = json_string_value(json_array_get(funcs, 0));
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, name);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, (int)inner_len, (int)strlen(name));
+    json_decref(root);
+
+    /* glued ';' on a 1002-byte url (delimiter past tmp copy) still closes the entry */
+    conf_sz = 1200;
+    conf = calloc(1, conf_sz);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, conf);
+    pos = (size_t)snprintf(conf, conf_sz,
+        "aggregate {\n  kafka http://127.0.0.1/");
+    memset(conf + pos, 'b', 990);
+    pos += 990;
+    snprintf(conf + pos, conf_sz - pos,
+        ";\n  kafka http://127.0.0.2/;\n}\n");
+
+    s = string_new();
+    string_cat(s, conf, strlen(conf));
+    free(conf);
+    json_s = config_plain_to_json(s);
+    string_free(s);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, json_s);
+    root = json_loads(json_s, 0, &error);
+    free(json_s);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, root);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 2,
+        json_array_size(json_object_get(root, "aggregate")));
     json_decref(root);
 }
 

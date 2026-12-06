@@ -11,6 +11,7 @@
 #include <time.h>
 #include "common/http.h"
 #include "common/url.h"
+#include "common/selector.h"
 #include "parsers/elasticsearch.h"
 #include <arpa/inet.h>
 #include <math.h>
@@ -27,6 +28,7 @@
 #include "parsers/pushgateway.h"
 #include "parsers/pushgateway_proto.h"
 #include "cluster/type.h"
+void memcached_stats_items(char *metrics, size_t size, context_arg *carg);
 void cluster_sync_handler(char *metrics, size_t size, context_arg *carg);
 void tftp_handler(char *metrics, size_t size, context_arg *carg);
 int8_t gearmand_validator(context_arg *carg, char *data, size_t size);
@@ -5110,6 +5112,97 @@ void api_test_parser_redis_keysdump_embedded_nul()
     redis_keysdump((char *)body, sizeof(body) - 1, carg);
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, carg->parser_status);
     free(carg);
+}
+
+void api_test_parser_bounds_strlcpy_and_embedded_nul(void)
+{
+    {
+        char small[] = "objects=1;uptime=2";
+        context_arg *carg = calloc(1, sizeof(*carg));
+
+        assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, carg);
+        plain_parse(small, strlen(small), "=", ";", "plain_ut_", 9, carg);
+        metric_test_run(CMP_EQUAL, "plain_ut_objects", "plain_ut_objects", 1);
+        metric_test_run(CMP_EQUAL, "plain_ut_uptime", "plain_ut_uptime", 2);
+        free(carg);
+    }
+    {
+        host_aggregator_info *hi = parse_url("http://host:80/metrics", strlen("http://host:80/metrics"));
+
+        assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, hi);
+        assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "80", hi->port);
+        assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "/metrics", hi->query);
+        url_free(hi);
+    }
+    {
+        char huge[1100];
+        context_arg *carg = calloc(1, sizeof(*carg));
+
+        assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, carg);
+        memset(huge, 'x', sizeof(huge) - 5);
+        memcpy(huge + sizeof(huge) - 5, "=42;", 5);
+        plain_parse(huge, strlen(huge), "=", ";", "plain_ut_", 9, carg);
+        free(carg);
+    }
+    {
+        char name_buf[1100];
+        char json[1300];
+        context_arg *carg = calloc(1, sizeof(*carg));
+
+        assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, carg);
+        memset(name_buf, 'm', sizeof(name_buf) - 1);
+        name_buf[sizeof(name_buf) - 1] = 0;
+        snprintf(json, sizeof(json), "[{\"metric\":\"%s\",\"value\":\"7\"}]", name_buf);
+        opentsdb_handler(json, strlen(json), carg);
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, carg->parser_status);
+        free(carg);
+    }
+    {
+        char longkey[1050];
+        char inner[1200];
+        char statsbody[1300];
+        char stats[1400];
+        size_t bodylen;
+        context_arg *carg = calloc(1, sizeof(*carg));
+
+        assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, carg);
+        memset(longkey, 'z', sizeof(longkey) - 1);
+        longkey[sizeof(longkey) - 1] = 0;
+        snprintf(inner, sizeof(inner), "%s=1;", longkey);
+        snprintf(statsbody, sizeof(statsbody), "statistics\t%s", inner);
+        bodylen = strlen(statsbody);
+        memcpy(stats, "\2\1\0\0\0\0\0\0", 8);
+        memcpy(stats + 8, statsbody, bodylen);
+        aerospike_statistics_handler(stats, 8 + bodylen, carg);
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, carg->parser_status);
+        free(carg);
+    }
+    {
+        context_arg *carg = calloc(1, sizeof(*carg));
+        static const char body[] = "BusyWorkers: 2\n\0stuck";
+
+        assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, carg);
+        httpd_status_handler((char *)body, sizeof(body) - 1, carg);
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, carg->parser_status);
+        free(carg);
+    }
+    {
+        context_arg *carg = calloc(1, sizeof(*carg));
+        query_node qn;
+        static const char body[] = "STAT items:2:number 1\r\n\0";
+
+        assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, carg);
+        memset(&qn, 0, sizeof(qn));
+        qn.expr = "items";
+        carg->data = &qn;
+        carg->url = strdup("memcached://127.0.0.1:11211");
+        strlcpy(carg->host, "127.0.0.1", sizeof(carg->host));
+        carg->remote_addr.sin_port = htons(11211);
+        memcached_stats_items((char *)body, sizeof(body) - 1, carg);
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, carg->parser_status);
+        free(carg->url);
+        free(carg);
+    }
 }
 
 void api_test_parser_redis_keysdump_huge_declared_count()

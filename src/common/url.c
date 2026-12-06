@@ -162,9 +162,11 @@ void url_set_default_port(host_aggregator_info *hi)
 
 void url_get_port(host_aggregator_info *hi, char **tmp)
 {
-	int8_t portlen = strspn(*tmp, "1234567890");
-	size_t copy_len = portlen < (sizeof(hi->port) - 1) ? portlen : (sizeof(hi->port) - 1);
-	strlcpy(hi->port, *tmp, copy_len + 1);
+	size_t portlen = strspn(*tmp, "1234567890");
+	size_t n = portlen < sizeof(hi->port) - 1 ? portlen : sizeof(hi->port) - 1;
+
+	memcpy(hi->port, *tmp, n);
+	hi->port[n] = 0;
 	*tmp += portlen;
 }
 

@@ -231,9 +231,12 @@ void plain_get_word(char *str, config_parser_stat *ret)
 	size_t tmp_copy = ret->fact_length < (sizeof(tmp) - 1) ? ret->fact_length : (sizeof(tmp) - 1);
 	strlcpy(tmp, str, tmp_copy + 1);
 
-	for (uint64_t trigger = 0; trigger < ret->fact_length; trigger++)
+	for (uint64_t trigger = 0; trigger < tmp_copy; trigger++)
 	{
-		trigger += strcspn(tmp+trigger, "'\"{};");
+		trigger += strcspn(tmp + trigger, "'\"{};");
+
+		if (trigger >= tmp_copy)
+			break;
 
 		if (tmp[trigger] == '\'')
 		{
@@ -248,20 +251,36 @@ void plain_get_word(char *str, config_parser_stat *ret)
 			break;
 		}
 		if (tmp[trigger] == ';')
-		{
 			ret->semicolon = 1;
-		}
 		if (tmp[trigger] == '{')
-		{
 			ret->start = 1;
-		}
 		if (tmp[trigger] == '}')
-		{
 			ret->end = 1;
-		}
 	}
 
-	tmp[ret->length] = 0;
+	for (uint64_t pos = tmp_copy; pos < ret->fact_length; pos++)
+	{
+		char c = str[pos];
+
+		if (c == '\'')
+		{
+			ret->quotas1 = 1;
+			ret->length = 1;
+			break;
+		}
+		if (c == '"')
+		{
+			ret->quotas2 = 1;
+			ret->length = 1;
+			break;
+		}
+		if (c == ';')
+			ret->semicolon = 1;
+		if (c == '{')
+			ret->start = 1;
+		if (c == '}')
+			ret->end = 1;
+	}
 
 	if (!ret->length)
 	{
@@ -2137,18 +2156,27 @@ char *build_json_from_tokens(config_parser_stat *wstokens, uint64_t token_count)
 								uint64_t sep = strcspn(wstokens[i].token->s, "=");
 								if (sep < wstokens[i].token->l)
 								{
-									strlcpy(arg_name, wstokens[i].token->s, sep+1);
+									size_t key_n = sep < sizeof(arg_name) - 1 ? (size_t)sep : sizeof(arg_name) - 1;
+
+									memcpy(arg_name, wstokens[i].token->s, key_n);
+									arg_name[key_n] = '\0';
 									if (!strcmp(arg_name, "add_label") && !strcmp(object_context, "cadvisor")) {
 										json_t *add_label_obj = json_object();
 										json_array_object_insert(operator_json, "add_label", add_label_obj);
 
 										uint64_t semisep = strcspn(wstokens[i].token->s+sep+1, ":") + sep;
-										char kv_key[255];
-										strlcpy(kv_key, wstokens[i].token->s+sep+1, semisep-sep+1);
+										if (semisep + 1 < wstokens[i].token->l) {
+											char kv_key[255];
+											size_t kv_len = semisep > sep ? (size_t)(semisep - sep) : 0;
+											size_t kv_n = kv_len < sizeof(kv_key) - 1 ? kv_len : sizeof(kv_key) - 1;
 
-										json_t *kv_value = json_string(wstokens[i].token->s+semisep+2);
-										arg_value = json_object();
-										json_array_object_insert(add_label_obj, kv_key, kv_value);
+											memcpy(kv_key, wstokens[i].token->s + sep + 1, kv_n);
+											kv_key[kv_n] = '\0';
+
+											json_t *kv_value = json_string(wstokens[i].token->s+semisep+2);
+											arg_value = json_object();
+											json_array_object_insert(add_label_obj, kv_key, kv_value);
+										}
 									}
 									//if (!strcmp(arg_name, "pquery")) {
 									//	json_t *pquery_array = json_array();
@@ -3074,7 +3102,10 @@ char *build_json_from_tokens(config_parser_stat *wstokens, uint64_t token_count)
 							{
 								glog(L_TRACE, "aggregate option token='%s'\n", opt_tok);
 								char arg_name[255];
-								strlcpy(arg_name, opt_tok, sep+1);
+								size_t key_n = sep < sizeof(arg_name) - 1 ? (size_t)sep : sizeof(arg_name) - 1;
+
+								memcpy(arg_name, opt_tok, key_n);
+								arg_name[key_n] = '\0';
 								glog(L_TRACE, "aggregate option key='%s'\n", arg_name);
 
 								uint64_t semisep = strcspn(opt_tok+sep+1, ":") + sep;
@@ -3116,7 +3147,11 @@ char *build_json_from_tokens(config_parser_stat *wstokens, uint64_t token_count)
 								else if (semisep+1 < toklen)
 								{
 									char kv_key[255];
-									strlcpy(kv_key, opt_tok+sep+1, semisep-sep+1);
+									size_t kv_len = semisep > sep ? (size_t)(semisep - sep) : 0;
+									size_t kv_n = kv_len < sizeof(kv_key) - 1 ? kv_len : sizeof(kv_key) - 1;
+
+									memcpy(kv_key, opt_tok + sep + 1, kv_n);
+									kv_key[kv_n] = '\0';
 									glog(L_TRACE, "aggregate key/value key='%s'\n", kv_key);
 
 									if (!strcmp(arg_name, "env"))

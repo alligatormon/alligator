@@ -12,6 +12,16 @@
 #define HTTPD_LABEL_SIZE 100
 #define HTTPD_FIELD_SIZE 64
 
+static void httpd_advance_line(char *metrics, size_t size, char **cursor)
+{
+	uint64_t before = (uint64_t)(*cursor - metrics);
+
+	*cursor += strcspn(*cursor, "\n");
+	*cursor += strspn(*cursor, "\n");
+	if ((uint64_t)(*cursor - metrics) == before && before < size)
+		(*cursor)++;
+}
+
 static void httpd_emit_mapped(context_arg *carg, const char *field, const char *sval, char *tmp)
 {
 	uint64_t uval;
@@ -181,8 +191,12 @@ void httpd_status_handler(char *metrics, size_t size, context_arg *carg)
 		else
 		{
 			sz = strcspn(tmp, ":");
-			size_t field_copy = sz < (sizeof(field) - 1) ? sz : (sizeof(field) - 1);
-			strlcpy(field, tmp, field_copy + 1);
+			{
+				size_t n = sz < sizeof(field) - 1 ? sz : sizeof(field) - 1;
+
+				memcpy(field, tmp, n);
+				field[n] = 0;
+			}
 
 			carglog(carg, L_DEBUG, "httpd field '%s'\n", field);
 
@@ -190,14 +204,17 @@ void httpd_status_handler(char *metrics, size_t size, context_arg *carg)
 			tmp += strcspn(tmp, " \t");
 			tmp += strspn(tmp, " \t");
 			sz = strcspn(tmp, "\n");
-			size_t sval_copy = sz < (sizeof(sval) - 1) ? sz : (sizeof(sval) - 1);
-			strlcpy(sval, tmp, sval_copy + 1);
+			{
+				size_t n = sz < sizeof(sval) - 1 ? sz : sizeof(sval) - 1;
+
+				memcpy(sval, tmp, n);
+				sval[n] = 0;
+			}
 
 			httpd_emit_mapped(carg, field, sval, tmp);
 		}
 
-		tmp += strcspn(tmp, "\n");
-		tmp += strspn(tmp, "\n");
+		httpd_advance_line(metrics, size, &tmp);
 
 		i = tmp - metrics;
 	}
