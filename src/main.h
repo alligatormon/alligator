@@ -143,6 +143,10 @@ typedef struct aconf
 	uv_timer_t process_timer;
 	char *process_shell;
 
+	/* Schemes allowed for remote config sources (HTTP API, etcd/consul SD).
+	 * Local file/env config is not filtered. Default omits exec. */
+	string_tokens *url_scheme_allow;
+
 	// LANG SPAWNER
 	alligator_ht* lang_aggregator;
 

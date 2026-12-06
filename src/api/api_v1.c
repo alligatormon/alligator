@@ -65,7 +65,23 @@ uint16_t http_error_handler_v1(int8_t ret, char *mesg_good, char *mesg_fail, con
 	return code;
 }
 
-void http_api_v1(string *response, http_reply_data* http_data, const char *configbody)
+static void api_v1_system_path_set(char **dest, const char *path, const char *name, int enforce_schemes)
+{
+	if (!path || !*path)
+		return;
+	if (enforce_schemes) {
+		glog(L_ERROR, "api_v1: ignore remote system.%s override\n", name);
+		return;
+	}
+	if (!filesystem_path_is_safe(path)) {
+		glog(L_ERROR, "api_v1: reject unsafe system.%s path '%s'\n", name, path);
+		return;
+	}
+	free(*dest);
+	*dest = strdup(path);
+}
+
+static void http_api_v1_apply(string *response, http_reply_data* http_data, const char *configbody, int enforce_schemes)
 {
 	extern aconf *ac;
 	const char *body = http_data ? http_data->body : configbody;
@@ -115,6 +131,14 @@ void http_api_v1(string *response, http_reply_data* http_data, const char *confi
 
 		json_object_foreach(root, key, value)
 		{
+			if (!strcmp(key, "url_scheme_allow"))
+			{
+				if (enforce_schemes)
+					glog(L_ERROR, "api_v1: url_scheme_allow ignored from remote/API source\n");
+				else
+					url_scheme_allow_set_from_json(value);
+				continue;
+			}
 			if (!strcmp(key, "log_level"))
 			{
 				int parsed = -1;
@@ -342,6 +366,11 @@ void http_api_v1(string *response, http_reply_data* http_data, const char *confi
 			}
 			if (!strcmp(key, "modules"))
 			{
+				if (enforce_schemes)
+				{
+					glog(L_ERROR, "api_v1: modules ignored from remote/API source\n");
+					continue;
+				}
 				json_t *module_path;
 				const char *module_key;
 				json_object_foreach(value, module_key, module_path)
@@ -531,11 +560,29 @@ void http_api_v1(string *response, http_reply_data* http_data, const char *confi
 						continue;
 					}
 
+					if (enforce_schemes)
+					{
+						json_t *jexpr = json_object_get(action, "expr");
+						const char *expr = jexpr ? json_string_value(jexpr) : NULL;
+						if (expr && strstr(expr, "://") && !url_scheme_allowed(expr))
+						{
+							glog(L_ERROR, "api_v1: reject action expr scheme for '%s' (not in url_scheme_allow)\n", expr);
+							snprintf(status, 100, "ERROR");
+							snprintf(respbody, 1000, "url scheme not allowed");
+							continue;
+						}
+					}
+
 					action_push(action);
 				}
 			}
 			if (!strcmp(key, "probe"))
 			{
+				if (enforce_schemes)
+				{
+					glog(L_ERROR, "api_v1: probe ignored from remote/API source\n");
+					continue;
+				}
 				uint64_t probe_size = json_array_size(value);
 				for (uint64_t i = 0; i < probe_size; i++)
 				{
@@ -659,6 +706,11 @@ void http_api_v1(string *response, http_reply_data* http_data, const char *confi
 			}
 			if (!strcmp(key, "lang"))
 			{
+				if (enforce_schemes)
+				{
+					glog(L_ERROR, "api_v1: lang ignored from remote/API source\n");
+					continue;
+				}
 				uint64_t lang_size = json_array_size(value);
 				for (uint64_t i = 0; i < lang_size; i++)
 				{
@@ -1411,50 +1463,15 @@ void http_api_v1(string *response, http_reply_data* http_data, const char *confi
 							}
 						}
 						else if (!strcmp(system_key, "sysfs"))
-						{
-							char *sysfs = (char*)json_string_value(sys_value);
-							if (sysfs)
-							{
-								free(ac->system_sysfs);
-								ac->system_sysfs = strdup(sysfs);
-							}
-						}
+							api_v1_system_path_set(&ac->system_sysfs, json_string_value(sys_value), "sysfs", enforce_schemes);
 						else if (!strcmp(system_key, "procfs"))
-						{
-							char *procfs = (char*)json_string_value(sys_value);
-							if (procfs)
-							{
-								free(ac->system_procfs);
-								ac->system_procfs = strdup(procfs);
-							}
-						}
+							api_v1_system_path_set(&ac->system_procfs, json_string_value(sys_value), "procfs", enforce_schemes);
 						else if (!strcmp(system_key, "rundir"))
-						{
-							char *rundir = (char*)json_string_value(sys_value);
-							if (rundir)
-							{
-								free(ac->system_rundir);
-								ac->system_rundir = strdup(rundir);
-							}
-						}
+							api_v1_system_path_set(&ac->system_rundir, json_string_value(sys_value), "rundir", enforce_schemes);
 						else if (!strcmp(system_key, "usrdir"))
-						{
-							char *usrdir = (char*)json_string_value(sys_value);
-							if (usrdir)
-							{
-								free(ac->system_usrdir);
-								ac->system_usrdir = strdup(usrdir);
-							}
-						}
+							api_v1_system_path_set(&ac->system_usrdir, json_string_value(sys_value), "usrdir", enforce_schemes);
 						else if (!strcmp(system_key, "etcdir"))
-						{
-							char *etcdir = (char*)json_string_value(sys_value);
-							if (etcdir)
-							{
-								free(ac->system_etcdir);
-								ac->system_etcdir = strdup(etcdir);
-							}
-						}
+							api_v1_system_path_set(&ac->system_etcdir, json_string_value(sys_value), "etcdir", enforce_schemes);
 						else if (!strcmp(system_key, "nvml"))
 						{
 							ac->system_nvml = 1;
@@ -1526,14 +1543,23 @@ void http_api_v1(string *response, http_reply_data* http_data, const char *confi
 									carg_set_log_level(ac->cadvisor_carg, (int)json_integer_value(json_log_level));
 							}
 
-							host_aggregator_info *hi = parse_url(dockersock, strlen(dockersock));
+							if (enforce_schemes && dockersock && strstr(dockersock, "://") &&
+							    !url_scheme_allowed(dockersock))
+							{
+								glog(L_ERROR, "api_v1: reject system cadvisor docker url scheme for '%s' (not in url_scheme_allow)\n",
+									dockersock);
+							}
+							else
+							{
+								host_aggregator_info *hi = parse_url(dockersock, strlen(dockersock));
 
-							char *query = gen_http_query(0, hi->query, NULL, hi->host, "alligator", hi->auth, "1.0", NULL, NULL, NULL);
-							context_arg *carg = context_arg_json_fill(cvalue, hi, docker_labels, "docker_labels", query, 0, NULL, NULL, 0, ac->loop, NULL, 0, NULL, 0);
-							if (!smart_aggregator(carg))
-								carg_free(carg);
+								char *query = gen_http_query(0, hi->query, NULL, hi->host, "alligator", hi->auth, "1.0", NULL, NULL, NULL);
+								context_arg *carg = context_arg_json_fill(cvalue, hi, docker_labels, "docker_labels", query, 0, NULL, NULL, 0, ac->loop, NULL, 0, NULL, 0);
+								if (!smart_aggregator(carg))
+									carg_free(carg);
 
-							url_free(hi);
+								url_free(hi);
+							}
 						}
 #endif
 						else if (!strcmp(system_key, "cpuavg"))
@@ -1888,6 +1914,14 @@ void http_api_v1(string *response, http_reply_data* http_data, const char *confi
 					if (!url)
 						continue;
 
+					if (enforce_schemes && method != HTTP_METHOD_DELETE && !url_scheme_allowed(url))
+					{
+						glog(L_ERROR, "api_v1: reject aggregate url scheme for '%s' (not in url_scheme_allow)\n", url);
+						snprintf(status, 100, "ERROR");
+						snprintf(respbody, 1000, "url scheme not allowed");
+						continue;
+					}
+
 					uint8_t follow_redirects = config_get_intstr_json(aggregate, "follow_redirects");
 
 					host_aggregator_info *hi = parse_url(url, strlen(url));
@@ -1999,6 +2033,11 @@ void http_api_v1(string *response, http_reply_data* http_data, const char *confi
 			}
 			if (!strcmp(key, "puppeteer"))
 			{
+				if (enforce_schemes)
+				{
+					glog(L_ERROR, "api_v1: puppeteer ignored from remote/API source\n");
+					continue;
+				}
 				if (method == HTTP_METHOD_DELETE)
 					puppeteer_delete(value);
 				else
@@ -2006,6 +2045,11 @@ void http_api_v1(string *response, http_reply_data* http_data, const char *confi
 			}
 			if (!strcmp(key, "chromecdp"))
 			{
+				if (enforce_schemes)
+				{
+					glog(L_ERROR, "api_v1: chromecdp ignored from remote/API source\n");
+					continue;
+				}
 				if (method == HTTP_METHOD_DELETE)
 					cdp_delete(value);
 				else
@@ -2038,4 +2082,15 @@ void http_api_v1(string *response, http_reply_data* http_data, const char *confi
 		string_cat(response, respbody, strlen(respbody));
 		string_cat(response, "\n", 1);
 	}
+}
+
+void http_api_v1(string *response, http_reply_data* http_data, const char *configbody)
+{
+	/* HTTP API requests enforce the scheme allowlist; local file/env do not. */
+	http_api_v1_apply(response, http_data, configbody, http_data != NULL);
+}
+
+void http_api_v1_untrusted(const char *configbody)
+{
+	http_api_v1_apply(NULL, NULL, configbody, 1);
 }

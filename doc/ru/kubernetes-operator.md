@@ -31,6 +31,8 @@ metadata:
     alligator/http-path: "/metrics"
 ```
 
+`alligator/<port>-proto: exec` отклоняется. Собранный scrape URL должен пройти `url_scheme_allow` (по умолчанию без `exec`, `file`, `unix`, `unixgram`). В Helm chart `config.entrypoint.api` по умолчанию **выключен**.
+
 Метка обязательна: list/watch всегда идёт с `labelSelector=alligator.io/enabled=true`, поэтому под только с аннотацией `alligator/scrape` API не вернёт. Аннотации портов по-прежнему обязательны.
 
 ## Конфигурация

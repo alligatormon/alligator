@@ -1,4 +1,6 @@
 #pragma once
+#include <jansson.h>
+#include <stddef.h>
 #define APROTO_FILE 0
 #define APROTO_HTTP 1
 #define APROTO_UNIX 3
@@ -42,3 +44,15 @@ typedef struct host_aggregator_info
 
 host_aggregator_info *parse_url (char *str, size_t len);
 void url_free(host_aggregator_info *hi);
+
+/* Scheme token before "://", lowercased into out. Returns length, or 0 if none. */
+size_t url_scheme_copy(const char *url, char *out, size_t outsz);
+/* 1 when url's scheme is on ac->url_scheme_allow (remote/API/SD allowlist). */
+int url_scheme_allowed(const char *url);
+/* 1 when url is http:// or https:// (HTTP redirect targets). */
+int url_scheme_is_http_family(const char *url);
+/* 1 when path is an absolute host path safe for embedding (no shell metacharacters). */
+int filesystem_path_is_safe(const char *path);
+void url_scheme_allow_init_default(void);
+void url_scheme_allow_set_from_json(json_t *value);
+void url_scheme_allow_free(void);

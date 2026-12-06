@@ -24,6 +24,7 @@
 #include "chromecdp/chromecdp.h"
 #include "cluster/type.h"
 #include "common/logs.h"
+#include "common/url.h"
 #include "common/stop.h"
 #include "dstructures/ht.h"
 #include "system/common.h"
@@ -103,6 +104,7 @@ aconf* configuration()
 
 	ac->process_spawner = calloc(1, sizeof(alligator_ht));
 	ac->process_shell = strdup("/bin/sh");
+	url_scheme_allow_init_default();
 
 	ac->lang_aggregator = calloc(1, sizeof(alligator_ht));
 

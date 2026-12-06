@@ -21,6 +21,8 @@ For Consul service discovery, it can be used as an example of registering a serv
 consul services register -name=web -port=1334 -address=127.0.0.1 -meta alligator_port=2332 -meta alligator_host=127.0.0.2 -meta alligator_handler=uwsgi -meta alligator_proto=tcp
 ```
 
+URLs from `alligator_url` / `alligator_proto` and JSON pushed via `consul-configuration` / `etcd-configuration` are filtered by `url_scheme_allow` (default omits `exec`, `file`, `unix`, `unixgram`). Local file config is not filtered. See [configuration.md](configuration.md).
+
 To use Consul as a configuration storage, store JSON that matches the alligator schema (see [api.md](api.md)). To obtain a JSON template from a running instance:
 
 ```

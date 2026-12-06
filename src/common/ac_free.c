@@ -5,6 +5,7 @@
 #include "events/context_arg.h"
 #include "events/a_signal.h"
 #include "common/logs.h"
+#include "common/url.h"
 
 #include <pthread.h>
 
@@ -20,6 +21,7 @@ void main_free()
 	free(ac->log_time_format);
 	log_channels_free();
 	free(ac->process_shell);
+	url_scheme_allow_free();
 
 	alligator_ht_done(ac->tcp_server_handler);
 	free(ac->tcp_server_handler);

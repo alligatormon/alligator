@@ -22,6 +22,8 @@ alligator/<port-name>-proto: http|https|tcp|...
 alligator/<port-name>-path: /metrics
 ```
 
+`alligator/<port>-proto: exec` is rejected. Scrape URLs must also pass `url_scheme_allow` (default omits `exec`, `file`, `unix`, `unixgram`).
+
 See [kubernetes-operator.md](../kubernetes-operator.md) for DaemonSet, node-local mode, and Helm deployment.
 
 ### Ingresses and Periodic Blackbox Checks

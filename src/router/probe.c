@@ -153,6 +153,19 @@ void probe_router(string *response, http_reply_data* http_data, context_arg *car
 		hostname = harg->value;
 
 	grpc_authority[0] = 0;
+	if (pn->prober == APROTO_RESOLVER && pn->query_name && strstr(target, "://") &&
+	    !url_scheme_allowed(target))
+	{
+		carglog(carg, L_WARN, "probe dns: url scheme not allowed for target '%s'\n", target);
+		n = snprintf(errbuf, sizeof(errbuf), "url scheme not allowed for target '%s'", target);
+		if (n < 0)
+			n = 0;
+		if ((size_t)n >= sizeof(errbuf))
+			n = (int)sizeof(errbuf) - 1;
+		probe_reply_error(response, carg, errbuf, (size_t)n);
+		http_args_free(args);
+		return;
+	}
 	if (pn->prober == APROTO_RESOLVER) {
 		if (pn->query_name) {
 			if (strstr(target, "://"))
@@ -183,6 +196,19 @@ void probe_router(string *response, http_reply_data* http_data, context_arg *car
 		url_size = snprintf(url, sizeof(url), "%s%s", pn->scheme ? pn->scheme : "", target);
 	if (url_size >= sizeof(url))
 		url_size = sizeof(url) - 1;
+
+	if (strstr(url, "://") && !url_scheme_allowed(url))
+	{
+		carglog(carg, L_WARN, "probe: url scheme not allowed for '%s'\n", url);
+		n = snprintf(errbuf, sizeof(errbuf), "url scheme not allowed for '%s'", url);
+		if (n < 0)
+			n = 0;
+		if ((size_t)n >= sizeof(errbuf))
+			n = (int)sizeof(errbuf) - 1;
+		probe_reply_error(response, carg, errbuf, (size_t)n);
+		http_args_free(args);
+		return;
+	}
 
 	host_aggregator_info *hi = parse_url(url, url_size);
 	context_arg *new_carg;

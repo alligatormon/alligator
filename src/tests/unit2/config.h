@@ -9,6 +9,7 @@
 #include "probe/grpc.h"
 #include "config/plain.h"
 #include "common/url.h"
+#include "parsers/kubernetes_common.h"
 #include "common/selector.h"
 #include "common/base64.h"
 #include "common/auth.h"
@@ -46,6 +47,8 @@
 #include "vrl/type.h"
 #include "puppeteer/puppeteer.h"
 #include "chromecdp/chromecdp.h"
+#include "api/api.h"
+#include "router/router.h"
 #include "grok/type.h"
 #include "amtail/type.h"
 #include <sys/stat.h>
@@ -5907,6 +5910,326 @@ static json_t *ut_http_follow_redirect_obj(context_arg *src)
     json_incref(obj);
     json_decref(root);
     return obj;
+}
+
+void test_http_follow_redirect_rejects_exec(void)
+{
+    context_arg src = {0};
+    http_reply_data hrdata = {0};
+    json_t *root;
+
+    src.follow_redirects = 2;
+    src.parser_name = "prometheus_metrics";
+    src.url = "https://origin.example/v1";
+    hrdata.http_code = 302;
+    hrdata.location = (char *)"exec:///bin/true";
+    root = http_follow_redirect_aggregate(&src, &hrdata);
+    assert_ptr_null(__FILE__, __FUNCTION__, __LINE__, root);
+
+    hrdata.location = (char *)"file:///etc/passwd";
+    root = http_follow_redirect_aggregate(&src, &hrdata);
+    assert_ptr_null(__FILE__, __FUNCTION__, __LINE__, root);
+
+    hrdata.location = (char *)"https://next.example/metrics";
+    root = http_follow_redirect_aggregate(&src, &hrdata);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, root);
+    json_decref(root);
+}
+
+void test_url_scheme_allow_default_and_api(void)
+{
+    http_reply_data hd = {0};
+    string *resp;
+    json_t *arr;
+
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, url_scheme_allowed("http://127.0.0.1/metrics"));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, url_scheme_allowed("https://example/x"));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, url_scheme_allowed("exec:///bin/true"));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, url_scheme_allowed("EXEC://id"));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, url_scheme_allowed("file:///etc/passwd"));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, url_scheme_allowed("unix:///var/run/docker.sock"));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, url_scheme_allowed("unixgram:///tmp/sock"));
+
+    hd.method = HTTP_METHOD_POST;
+    hd.body = "{\"aggregate\":[{\"handler\":\"blackbox\",\"url\":\"exec:///bin/true\"}]}";
+    resp = string_init(256);
+    http_api_v1(resp, &hd, NULL);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, strstr(resp->s, "url scheme not allowed"));
+    string_free(resp);
+
+    /* Local (trusted) config can still create exec:// and can reconfigure the allowlist. */
+    http_api_v1(NULL, NULL, "{\"aggregate\":[{\"handler\":\"blackbox\",\"url\":\"exec:///bin/true\"}]}");
+    http_api_v1(NULL, NULL, "{\"url_scheme_allow\":[\"http\",\"https\",\"exec\"]}");
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, url_scheme_allowed("exec:///bin/true"));
+
+    /* Remote/API cannot change the allowlist. */
+    hd.body = "{\"url_scheme_allow\":[\"exec\"]}";
+    resp = string_init(256);
+    http_api_v1(resp, &hd, NULL);
+    string_free(resp);
+    /* Still has http/https/exec from the trusted set above — not replaced by remote ["exec"]. */
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, url_scheme_allowed("http://x"));
+
+    url_scheme_allow_init_default();
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, url_scheme_allowed("exec://x"));
+
+    arr = string_tokens_json(ac->url_scheme_allow);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, arr);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, json_array_size(arr) > 0);
+    json_decref(arr);
+}
+
+void test_filesystem_path_is_safe_paths(void)
+{
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, filesystem_path_is_safe("/proc"));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, filesystem_path_is_safe("/proc/"));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, filesystem_path_is_safe("/sys/class/net/eth0"));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, filesystem_path_is_safe("; id #"));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, filesystem_path_is_safe("/proc;id"));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, filesystem_path_is_safe("tests/mock/linux/proc/"));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, filesystem_path_is_safe("/tmp/$(id)"));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, filesystem_path_is_safe(NULL));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, url_scheme_is_http_family("http://compute.example/v2.1"));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, url_scheme_is_http_family("exec://;id;"));
+}
+
+void test_http_api_v1_system_path_roots_hardened(void)
+{
+    char *saved_procfs = ac->system_procfs ? strdup(ac->system_procfs) : NULL;
+    char *saved_sysfs = ac->system_sysfs ? strdup(ac->system_sysfs) : NULL;
+    const char *before_procfs = ac->system_procfs ? ac->system_procfs : "";
+    const char *before_sysfs = ac->system_sysfs ? ac->system_sysfs : "";
+
+    http_api_v1_untrusted("{\"system\":{\"procfs\":\"; id #\",\"sysfs\":\"/evil/sys\"}}");
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+        strcmp(before_procfs, ac->system_procfs ? ac->system_procfs : ""));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+        strcmp(before_sysfs, ac->system_sysfs ? ac->system_sysfs : ""));
+
+    http_api_v1(NULL, NULL, "{\"system\":{\"procfs\":\"; id #\"}}");
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+        strcmp(before_procfs, ac->system_procfs ? ac->system_procfs : ""));
+
+    http_api_v1(NULL, NULL, "{\"system\":{\"procfs\":\"/proc/ut-safe\"}}");
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, ac->system_procfs);
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "/proc/ut-safe", ac->system_procfs);
+
+    if (saved_procfs) {
+        free(ac->system_procfs);
+        ac->system_procfs = saved_procfs;
+    }
+    if (saved_sysfs) {
+        free(ac->system_sysfs);
+        ac->system_sysfs = saved_sysfs;
+    }
+}
+
+void test_openstack_catalog_skips_exec_endpoints(void)
+{
+    static const char body[] =
+        "HTTP/1.1 201 Created\r\n"
+        "X-Subject-Token: tok-exec-skip\r\n"
+        "Content-Type: application/json\r\n"
+        "\r\n"
+        "{\"token\":{\"catalog\":[{\"type\":\"compute\",\"name\":\"nova\","
+        "\"endpoints\":[{\"interface\":\"public\",\"region\":\"RegionOne\","
+        "\"url\":\"exec://;id;\"}]}]}}";
+    context_arg carg = {0};
+    uv_loop_t loop;
+    uint64_t n_before;
+    uint64_t n_after;
+
+    if (!ac->aggregators)
+        ac->aggregators = alligator_ht_init(NULL);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, ac->aggregators);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, uv_loop_init(&loop));
+    carg.loop = &loop;
+    n_before = alligator_ht_count(ac->aggregators);
+    openstack_auth_handler((char *)body, strlen(body), &carg);
+    n_after = alligator_ht_count(ac->aggregators);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, (int)n_before, (int)n_after);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, carg.parser_status);
+    uv_loop_close(&loop);
+}
+
+void test_http_api_v1_untrusted_spawn_keys_blocked(void)
+{
+    http_reply_data hd = {0};
+    json_error_t error;
+    uint64_t pup_n;
+    uint64_t mod_n;
+    uint64_t lang_n;
+    uint64_t cdp_n;
+    uint64_t probe_n;
+    char *saved_cdp_exec = ac->chromecdp_exec;
+
+    if (!ac->puppeteer)
+        ac->puppeteer = alligator_ht_init(NULL);
+    if (!ac->probe)
+        ac->probe = alligator_ht_init(NULL);
+    if (!ac->modules)
+        ac->modules = alligator_ht_init(NULL);
+    if (!ac->lang_aggregator)
+        ac->lang_aggregator = alligator_ht_init(NULL);
+    if (!ac->chromecdp)
+        ac->chromecdp = alligator_ht_init(NULL);
+
+    pup_n = alligator_ht_count(ac->puppeteer);
+    mod_n = alligator_ht_count(ac->modules);
+    lang_n = alligator_ht_count(ac->lang_aggregator);
+    cdp_n = alligator_ht_count(ac->chromecdp);
+    probe_n = alligator_ht_count(ac->probe);
+
+    hd.method = HTTP_METHOD_POST;
+    hd.body = "{\"puppeteer\":{\"https://remote-pup.example/\":\"{}\"},"
+        "\"modules\":{\"ut-remote-mod\":\"/tmp/evil.so\"},"
+        "\"lang\":[{\"key\":\"ut-remote-lang\",\"lang\":\"so\",\"module\":\"m\",\"script\":\"s\",\"method\":\"main\"}],"
+        "\"chromecdp\":{\"executable\":\"/tmp/evil-chrome\",\"https://remote-cdp.example/\":\"{}\"},"
+        "\"probe\":[{\"name\":\"ut-remote-dns-exec\",\"prober\":\"dns\",\"url\":\"exec:///bin/true\"}]}";
+    http_api_v1(NULL, &hd, NULL);
+
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, (int)pup_n,
+        (int)alligator_ht_count(ac->puppeteer));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, (int)mod_n,
+        (int)alligator_ht_count(ac->modules));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, (int)lang_n,
+        (int)alligator_ht_count(ac->lang_aggregator));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, (int)cdp_n,
+        (int)alligator_ht_count(ac->chromecdp));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, (int)probe_n,
+        (int)alligator_ht_count(ac->probe));
+    assert_ptr_null(__FILE__, __FUNCTION__, __LINE__, probe_get("ut-remote-dns-exec"));
+    assert_ptr_null(__FILE__, __FUNCTION__, __LINE__, lang_get("ut-remote-lang"));
+    assert_ptr_null(__FILE__, __FUNCTION__, __LINE__,
+        alligator_ht_search(ac->modules, module_compare, "ut-remote-mod",
+            tommy_strhash_u32(0, "ut-remote-mod")));
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__,
+        saved_cdp_exec ? saved_cdp_exec : "", ac->chromecdp_exec ? ac->chromecdp_exec : "");
+
+    http_api_v1_untrusted("{\"puppeteer\":{\"https://etcd-pup.example/\":\"{}\"}}");
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, (int)pup_n,
+        (int)alligator_ht_count(ac->puppeteer));
+
+    http_api_v1(NULL, NULL, "{\"puppeteer\":{\"https://trusted-pup-ut.example/\":\"{}\"}}");
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, (int)pup_n + 1,
+        (int)alligator_ht_count(ac->puppeteer));
+    {
+        json_t *pdel = json_loads("{\"https://trusted-pup-ut.example/\":null}", 0, &error);
+        assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, pdel);
+        puppeteer_delete(pdel);
+        json_decref(pdel);
+    }
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, (int)pup_n,
+        (int)alligator_ht_count(ac->puppeteer));
+
+    {
+        json_t *jdns_qn = json_loads(
+            "{\"name\":\"ut-probe-dns-scheme\",\"prober\":\"dns\",\"query_name\":\"example.com\",\"type\":\"a\"}",
+            0, &error);
+        http_reply_data pr = {0};
+        string *resp;
+        context_arg prcarg = {0};
+        char uri_exec[] = "/probe?module=ut-probe-dns-scheme&target=exec:///bin/true";
+
+        assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, jdns_qn);
+        probe_push_json(jdns_qn);
+
+        pr.uri = uri_exec;
+        pr.uri_size = strlen(uri_exec);
+        resp = string_new();
+        probe_router(resp, &pr, &prcarg);
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+            strstr(resp->s, "400 Bad Request") != NULL);
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+            strstr(resp->s, "url scheme not allowed") != NULL);
+        string_free(resp);
+
+        probe_del_json(jdns_qn);
+        json_decref(jdns_qn);
+    }
+
+    {
+        json_t *jdns_url = json_loads(
+            "{\"name\":\"ut-probe-dns-url-exec\",\"prober\":\"dns\",\"url\":\"exec:///bin/true\"}",
+            0, &error);
+        http_reply_data pr = {0};
+        string *resp;
+        context_arg prcarg = {0};
+        char uri_any[] = "/probe?module=ut-probe-dns-url-exec&target=anything";
+
+        assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, jdns_url);
+        probe_push_json(jdns_url);
+        assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, probe_get("ut-probe-dns-url-exec"));
+
+        pr.uri = uri_any;
+        pr.uri_size = strlen(uri_any);
+        resp = string_new();
+        probe_router(resp, &pr, &prcarg);
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+            strstr(resp->s, "400 Bad Request") != NULL);
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+            strstr(resp->s, "url scheme not allowed") != NULL);
+        string_free(resp);
+
+        probe_del_json(jdns_url);
+        json_decref(jdns_url);
+    }
+
+#ifdef __linux__
+    {
+        uint64_t sp_n = alligator_ht_count(ac->process_spawner);
+
+        http_api_v1_untrusted("{\"system\":{\"cadvisor\":{\"docker\":\"exec:///bin/true\"}}}");
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, (int)sp_n,
+            (int)alligator_ht_count(ac->process_spawner));
+    }
+#endif
+}
+
+void test_config_plain_url_scheme_allow(void)
+{
+    const char *plain = "url_scheme_allow http https exec;\n";
+    string *s = string_new();
+    char *json;
+    json_t *root;
+    json_t *schemes;
+    json_error_t err;
+
+    string_cat(s, (char *)plain, strlen(plain));
+    json = config_plain_to_json(s);
+    string_free(s);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, json);
+    root = json_loads(json, 0, &err);
+    free(json);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, root);
+    schemes = json_object_get(root, "url_scheme_allow");
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, schemes);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 3, (int)json_array_size(schemes));
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "exec",
+        json_string_value(json_array_get(schemes, 2)));
+    json_decref(root);
+}
+
+void test_kubernetes_annotation_proto_exec_rejected(void)
+{
+    json_t *annotations = json_object();
+    alligator_ht hash = {0};
+    context_arg carg = {0};
+    kubernetes_endpoint_port *kubeport;
+
+    alligator_ht_init(&hash);
+    json_object_set_new(annotations, "alligator/http-handler", json_string("prometheus"));
+    json_object_set_new(annotations, "alligator/http-proto", json_string("exec"));
+    json_object_set_new(annotations, "alligator/http-path", json_string("/metrics"));
+    kubernetes_ports_from_annotations(annotations, &hash, &carg);
+    kubeport = alligator_ht_search(&hash, kubernetes_endpoint_port_compare, "http",
+        tommy_strhash_u32(0, "http"));
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, kubeport);
+    assert_ptr_null(__FILE__, __FUNCTION__, __LINE__, kubeport->proto);
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "prometheus", kubeport->handler);
+    alligator_ht_foreach_arg(&hash, kubernetes_endpoint_port_free, &hash);
+    alligator_ht_done(&hash);
+    json_decref(annotations);
 }
 
 void test_http_follow_redirect_copy_tls(void)

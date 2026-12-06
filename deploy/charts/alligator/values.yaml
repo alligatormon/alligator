@@ -74,7 +74,9 @@ config:
   aggregatePeriod: 30s
   entrypoint:
     port: 1111
-    api: true
+    # Off by default: with api on and no auth/allow, anyone who can reach the
+    # entrypoint can push config including exec:// aggregates.
+    api: false
     # Empty = default Prometheus scrape handler. Set only for a named parser
     # handler (auditd, rsyslog-impstats, mtail, vrl, grok, …).
     handler: ""

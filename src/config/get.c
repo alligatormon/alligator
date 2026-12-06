@@ -177,6 +177,12 @@ void config_global_get(json_t *dst)
 		json_array_object_insert(dst, "process_shell", process_shell);
 	}
 
+	if (ac->url_scheme_allow && ac->url_scheme_allow->l)
+	{
+		json_t *schemes = string_tokens_json(ac->url_scheme_allow);
+		json_array_object_insert(dst, "url_scheme_allow", schemes);
+	}
+
 	if (ac->metrictree_hashfunc == alligator_ht_strhash) {
 		json_t *metrictree_hashfunc = json_string("lookup3");
 		json_array_object_insert(dst, "metrictree_hashfunc", metrictree_hashfunc);

@@ -20,7 +20,7 @@ aggregate {
 ```
 alligator/scrape: 'true'
 alligator/<port-name>-handler: <parser>
-alligator/<port-name>-proto: http|https|tcp|...
+alligator/<port-name>-proto: http|https|tcp|...  (exec/file/unix/unixgram запрещены по умолчанию; URL должен пройти url_scheme_allow)
 alligator/<port-name>-path: /metrics
 ```
 

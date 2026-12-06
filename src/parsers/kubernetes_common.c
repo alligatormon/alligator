@@ -362,7 +362,16 @@ void kubernetes_ports_from_annotations(json_t *annotations, alligator_ht *hash, 
 		if (!strcmp(type, "handler") && !kubeport->handler)
 			kubeport->handler = strdup(annotation);
 		if (!strcmp(type, "proto") && !kubeport->proto)
+		{
+			if (!strcasecmp(annotation, "exec"))
+			{
+				carglog(carg, L_ERROR,
+					"kubernetes: annotation proto=exec rejected for port '%s'\n",
+					metric_port_name);
+				continue;
+			}
 			kubeport->proto = strdup(annotation);
+		}
 		if (!strcmp(type, "path") && !kubeport->path)
 			kubeport->path = strdup(annotation);
 	}
@@ -404,7 +413,7 @@ void kubernetes_target_upsert(const char *target_key, const char *handler, const
 
 	char *dvalue = json_dumps(aggregate_root, JSON_INDENT(2));
 	carglog(carg, L_TRACE, "%s\n", dvalue);
-	http_api_v1(NULL, NULL, dvalue);
+	http_api_v1_untrusted(dvalue);
 	free(dvalue);
 	json_decref(aggregate_root);
 }
@@ -655,6 +664,14 @@ void kubernetes_reconcile_pod(json_t *item, context_arg *carg, kubernetes_operat
 			const char *path = kubeport->path ? kubeport->path : "/";
 			snprintf(url, sizeof(url) - 1, "%s://%s:%" PRIu64 "%s",
 				kubeport->proto, podIP, containerPort, path);
+
+			if (!url_scheme_allowed(url))
+			{
+				carglog(carg, L_ERROR,
+					"kubernetes: reject scrape url scheme for pod '%s' port '%s': %s\n",
+					pod_name, port_name, url);
+				continue;
+			}
 
 			char target_key[512];
 			kubernetes_target_key_make(target_key, sizeof(target_key), namespace, uid, name, port_name);

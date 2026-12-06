@@ -21,6 +21,8 @@ Etcd не предоставляет стандартную схему service d
 consul services register -name=web -port=1334 -address=127.0.0.1 -meta alligator_port=2332 -meta alligator_host=127.0.0.2 -meta alligator_handler=uwsgi -meta alligator_proto=tcp
 ```
 
+URL из `alligator_url` / `alligator_proto` и JSON из `consul-configuration` / `etcd-configuration` фильтруются через `url_scheme_allow` (по умолчанию без `exec`, `file`, `unix`, `unixgram`). Локальный файл конфигурации не фильтруется. См. [configuration.md](configuration.md).
+
 Чтобы использовать Consul как хранилище конфигурации, сохраняйте JSON по схеме alligator (см. [api.md](api.md)). Шаблон JSON с работающего экземпляра:
 
 ```

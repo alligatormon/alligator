@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include "parsers/http_proto.h"
 #include "common/http.h"
+#include "common/url.h"
 #include "events/context_arg.h"
 #include "common/logs.h"
 #include "metric/labels.h"
@@ -592,7 +593,16 @@ json_t *http_follow_redirect_aggregate(context_arg *carg, http_reply_data *hrdat
 		strlcpy(location + url_len, hrdata->location, location_len - url_len);
 	}
 	else
+	{
+		/* Absolute Location: only http(s) — blocks exec:// and other sinks. */
+		if (!url_scheme_is_http_family(hrdata->location))
+		{
+			carglog(carg, L_ERROR, "http follow_redirect: reject Location scheme '%s'\n",
+				hrdata->location);
+			return NULL;
+		}
 		location = strdup(hrdata->location);
+	}
 	carglog(carg, L_DEBUG, "http follow_redirect: resolved next URL '%s'\n", location);
 
 	aggregate_root = json_object();

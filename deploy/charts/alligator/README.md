@@ -23,6 +23,8 @@ helm upgrade alligator ./deploy/charts/alligator -n monitoring -f my-values.yaml
 
 | Value | Description |
 |-------|-------------|
+| `config.entrypoint.api` | Enable runtime config API (`/api/v1/`). **Off by default** — turn on only with `allowCidrs` and/or auth |
+| `config.entrypoint.allowCidrs` | Peer ACL for the entrypoint (empty = allow all when no tree is set) |
 | `operator.enabled` | Enable `kubernetes_operator` aggregate |
 | `operator.nodeLocal` | Scrape only pods on the same node |
 | `operator.namespaces` | Limit to namespaces (empty = all allowed by RBAC) |

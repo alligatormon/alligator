@@ -1804,17 +1804,18 @@ char *build_json_from_tokens(config_parser_stat *wstokens, uint64_t token_count)
 					json_t *arg_json = json_integer(num);
 					json_object_set_new(root, operator_name, arg_json);
 				}
-				else if (!strcmp(wstokens[i-1].token->s, "grok_patterns"))
+				else if (!strcmp(wstokens[i-1].token->s, "grok_patterns") ||
+					 !strcmp(wstokens[i-1].token->s, "url_scheme_allow"))
 				{
-					json_t *grok_patterns_data = json_array();
-					json_object_set_new(root, operator_name, grok_patterns_data);
+					json_t *list_data = json_array();
+					json_object_set_new(root, operator_name, list_data);
 
 						for (; i < token_count; i++)
 						{
 							if (wstokens[i].argument)
 							{
 								json_t *arg_value = json_string(wstokens[i].token->s);
-								json_array_object_insert(grok_patterns_data, NULL, arg_value);
+								json_array_object_insert(list_data, NULL, arg_value);
 							}
 
 							if (wstokens[i].semicolon)

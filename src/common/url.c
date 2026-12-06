@@ -1,10 +1,13 @@
 #include <string.h>
+#include <strings.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <ctype.h>
 #include "url.h"
 #include "base64.h"
 #include "common/logs.h"
+#include "common/selector.h"
 #include "main.h"
 void url_set_proto(host_aggregator_info *hi, char **tmp, char *match, size_t size, int8_t proto, int8_t transport, char *transport_string, uint8_t tls)
 {
@@ -328,4 +331,176 @@ void url_free(host_aggregator_info *hi)
 		free(hi->url);
 
 	free(hi);
+}
+
+size_t url_scheme_copy(const char *url, char *out, size_t outsz)
+{
+	const char *sep;
+	size_t n;
+	size_t i;
+
+	if (!url || !out || outsz < 2)
+		return 0;
+	sep = strstr(url, "://");
+	if (!sep || sep == url)
+		return 0;
+	n = (size_t)(sep - url);
+	if (n >= outsz)
+		n = outsz - 1;
+	for (i = 0; i < n; i++) {
+		unsigned char c = (unsigned char)url[i];
+		if (!(isalnum(c) || c == '+' || c == '-' || c == '.'))
+			return 0;
+		out[i] = (char)tolower(c);
+	}
+	out[n] = 0;
+	return n;
+}
+
+int url_scheme_is_http_family(const char *url)
+{
+	char scheme[32];
+
+	if (!url_scheme_copy(url, scheme, sizeof(scheme)))
+		return 0;
+	return !strcmp(scheme, "http") || !strcmp(scheme, "https");
+}
+
+int filesystem_path_is_safe(const char *path)
+{
+	const unsigned char *p;
+
+	if (!path || !path[0] || path[0] != '/')
+		return 0;
+	for (p = (const unsigned char *)path; *p; p++) {
+		unsigned char c = *p;
+
+		if (c == '\n' || c == '\r' || c == '`' || c == '$' || c == ';' ||
+		    c == '|' || c == '&')
+			return 0;
+		if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+		      (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '/' || c == '-'))
+			return 0;
+	}
+	return 1;
+}
+
+static int url_scheme_allow_has(const char *scheme, size_t len)
+{
+	uint64_t i;
+
+	if (!ac || !ac->url_scheme_allow || !scheme || !len)
+		return 0;
+	for (i = 0; i < ac->url_scheme_allow->l; i++) {
+		string *s = ac->url_scheme_allow->str[i];
+		if (s && s->l == len && !strncasecmp(s->s, scheme, len))
+			return 1;
+	}
+	return 0;
+}
+
+int url_scheme_allowed(const char *url)
+{
+	char scheme[32];
+	size_t n;
+
+	n = url_scheme_copy(url, scheme, sizeof(scheme));
+	if (!n)
+		return 0;
+	return url_scheme_allow_has(scheme, n);
+}
+
+void url_scheme_allow_free(void)
+{
+	if (!ac || !ac->url_scheme_allow)
+		return;
+	string_tokens_free(ac->url_scheme_allow);
+	ac->url_scheme_allow = NULL;
+}
+
+void url_scheme_allow_init_default(void)
+{
+	static const char *defaults[] = {
+		"http", "https", "tcp", "tls", "udp", "dtls", "icmp",
+		"kmsg", "fastcgi",
+		"postgresql", "mysql", "cassandra", "zookeeper",
+		"resolver", "ws", "wss", "kafka", "grpc",
+		NULL
+	};
+	size_t i;
+
+	if (!ac)
+		return;
+	url_scheme_allow_free();
+	ac->url_scheme_allow = string_tokens_new();
+	if (!ac->url_scheme_allow)
+		return;
+	for (i = 0; defaults[i]; i++)
+		string_tokens_push_dupn(ac->url_scheme_allow, (char *)defaults[i], strlen(defaults[i]));
+}
+
+void url_scheme_allow_set_from_json(json_t *value)
+{
+	string_tokens *next;
+	size_t i;
+	size_t n;
+
+	if (!ac || !value)
+		return;
+
+	next = string_tokens_new();
+	if (!next)
+		return;
+
+	if (json_is_array(value)) {
+		n = json_array_size(value);
+		for (i = 0; i < n; i++) {
+			json_t *el = json_array_get(value, i);
+			const char *s;
+			char scheme[32];
+			size_t len;
+
+			if (!json_is_string(el))
+				continue;
+			s = json_string_value(el);
+			if (!s || !s[0])
+				continue;
+			len = url_scheme_copy(s, scheme, sizeof(scheme));
+			if (!len) {
+				/* bare scheme token without "://" */
+				len = strlen(s);
+				if (len >= sizeof(scheme))
+					len = sizeof(scheme) - 1;
+				for (size_t j = 0; j < len; j++)
+					scheme[j] = (char)tolower((unsigned char)s[j]);
+				scheme[len] = 0;
+			}
+			if (len)
+				string_tokens_push_dupn(next, scheme, len);
+		}
+	} else if (json_is_string(value)) {
+		const char *s = json_string_value(value);
+		char scheme[32];
+		size_t len;
+
+		if (s && s[0]) {
+			len = url_scheme_copy(s, scheme, sizeof(scheme));
+			if (!len) {
+				len = strlen(s);
+				if (len >= sizeof(scheme))
+					len = sizeof(scheme) - 1;
+				for (size_t j = 0; j < len; j++)
+					scheme[j] = (char)tolower((unsigned char)s[j]);
+				scheme[len] = 0;
+			}
+			if (len)
+				string_tokens_push_dupn(next, scheme, len);
+		}
+	} else {
+		string_tokens_free(next);
+		return;
+	}
+
+	url_scheme_allow_free();
+	ac->url_scheme_allow = next;
 }

@@ -9,6 +9,7 @@
 #include "common/aggregator.h"
 #include "common/validator.h"
 #include "common/logs.h"
+#include "common/url.h"
 #include "main.h"
 #define IPTABLES_LEN 1024
 #define IPTABLES_ARGS " -L -v -x -n"
@@ -178,6 +179,9 @@ void get_iptables_info(char *procfs, char *binarytable, char *table, context_arg
 {
 		//get_iptables_info("exec://grep -q conntrack /proc/modules && ip6tables -t nat", "nat", ac->system_carg);
 	char url[1024];
+
+	if (!filesystem_path_is_safe(procfs))
+		return;
 	snprintf(url, 1024, "exec://grep -q conntrack %s/modules && %s -t %s", procfs, binarytable, table);
 	context_arg *new = aggregator_oneshot(carg, url, strlen(url), strdup(IPTABLES_ARGS), strlen(IPTABLES_ARGS), firewall_handler, "firewall_handler", NULL, NULL, 0, NULL, NULL, 0, NULL, NULL);
 	if (new)

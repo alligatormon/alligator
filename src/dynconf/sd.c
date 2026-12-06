@@ -8,6 +8,7 @@
 #include "common/selector.h"
 #include "common/json_query.h"
 #include "common/http.h"
+#include "common/url.h"
 #include "api/api.h"
 #include "common/logs.h"
 #include "events/context_arg.h"
@@ -25,7 +26,7 @@ void sd_etcd_node(json_t *rnode)
 		{
 			const char *dvalue = json_string_value(value);
 			if (dvalue)
-				http_api_v1(NULL, NULL, (char*)dvalue);
+				http_api_v1_untrusted((char*)dvalue);
 		}
 
 		//json_t *key = json_object_get(node, "key");
@@ -79,7 +80,7 @@ void sd_consul_configuration(char *conf, size_t conf_len, context_arg *carg)
 			size_t outlen;
 			char *dvalue = base64_decode(value_str, strlen(value_str), &outlen);
 			//printf("consul %s\n", dvalue);
-			http_api_v1(NULL, NULL, dvalue);
+			http_api_v1_untrusted(dvalue);
 			free(dvalue);
 		}
 	}
@@ -165,6 +166,12 @@ void sd_consul_discovery(char *conf, size_t conf_len, context_arg *carg)
 				url = url_c;
 			}
 
+			if (!url_scheme_allowed(url))
+			{
+				carglog(carg, L_ERROR, "consul-discovery: reject url scheme for svc '%s': %s\n", name, url);
+				continue;
+			}
+
 			//printf("handler: %s\n", handler);
 			//printf("url: %s\n", url);
 			json_t *aggregate_root = json_object();
@@ -183,7 +190,7 @@ void sd_consul_discovery(char *conf, size_t conf_len, context_arg *carg)
 			json_array_object_insert(aggregate_obj, "follow_redirects", aggregate_follow_redirects);
 			json_array_object_insert(aggregate_add_label, "name", aggregate_name);
 			char *dvalue = json_dumps(aggregate_root, JSON_INDENT(2));
-			http_api_v1(NULL, NULL, dvalue);
+			http_api_v1_untrusted(dvalue);
 			free(dvalue);
 		}
 	}

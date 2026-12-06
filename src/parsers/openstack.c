@@ -328,6 +328,10 @@ static void os_oneshot(context_arg *carg, const char *url, const char *token,
 
 	if (!carg || !carg->loop || !url || !*url || !handler || !token)
 		return;
+	if (!url_scheme_is_http_family(url)) {
+		carglog(carg, L_ERROR, "openstack: skip catalog endpoint with non-http url '%s'\n", url);
+		return;
+	}
 	hi = parse_url((char *)url, strlen(url));
 	if (!hi)
 		return;
@@ -1445,6 +1449,11 @@ void openstack_auth_handler(char *metrics, size_t size, context_arg *carg)
 				break;
 		}
 		if (url && *url && token) {
+			if (!url_scheme_is_http_family(url)) {
+				carglog(carg, L_ERROR, "openstack: skip catalog service %s endpoint '%s'\n",
+					type ? type : "?", url);
+				continue;
+			}
 			if (!strcmp(norm, "volume"))
 				seen_volume = 1;
 			os_spawn_service(carg, type, url, token);
