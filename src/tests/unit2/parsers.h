@@ -3629,6 +3629,38 @@ void api_test_parser_tftp_and_gearmand()
     assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "tftp", tctx->handler[0].key);
     assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "gearmand", gctx->handler[0].key);
 
+    /* tftp_mesg must preserve leading opcode NUL and filename/mode NULs end-to-end. */
+    {
+        host_aggregator_info hi;
+        string *rrq;
+        const char expect[] = "\0\1sendfile.txt\0octet\0";
+        size_t expect_len = sizeof(expect) - 1;
+        memset(&hi, 0, sizeof(hi));
+        hi.query = "sendfile.txt";
+        assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, tctx->handler[0].mesg_func);
+        rrq = tctx->handler[0].mesg_func(&hi, NULL, NULL, NULL);
+        assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, rrq);
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, (int)expect_len, (int)rrq->l);
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, rrq->l > strlen(rrq->s));
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, memcmp(rrq->s, expect, expect_len));
+        /* Length must survive aconf_mesg_set → request_buffer (transmission size). */
+        {
+            context_arg *wire = calloc(1, sizeof(*wire));
+            char *owned = malloc(rrq->l + 1);
+            assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, wire);
+            assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, owned);
+            memcpy(owned, rrq->s, rrq->l);
+            owned[rrq->l] = 0;
+            aconf_mesg_set(wire, owned, rrq->l);
+            assert_equal_int(__FILE__, __FUNCTION__, __LINE__, (int)rrq->l, (int)wire->mesg_len);
+            assert_equal_int(__FILE__, __FUNCTION__, __LINE__, (int)rrq->l, (int)wire->request_buffer.len);
+            assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+                memcmp(wire->request_buffer.base, expect, expect_len));
+            carg_free(wire);
+        }
+        string_free(rrq);
+    }
+
     aggregate_context *rm = alligator_ht_remove(ac->aggregate_ctx, actx_compare, "tftp", tommy_strhash_u32(0, "tftp"));
     assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, rm);
     free(rm->handler);
@@ -3643,6 +3675,7 @@ void api_test_parser_tftp_and_gearmand()
     alligator_ht_done(ac->aggregate_ctx);
     free(ac->aggregate_ctx);
     ac->aggregate_ctx = saved_ctx;
+    free(carg);
 }
 
 void api_test_parser_riak_and_json()

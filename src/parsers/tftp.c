@@ -50,15 +50,19 @@ void tftp_handler(char *metrics, size_t size, context_arg *carg)
 
 string* tftp_mesg(host_aggregator_info *hi, void *arg, void *env, void *proxy_settings)
 {
-	size_t query_len = strlen(hi->query);
-	char *query = malloc(9+query_len);
+	size_t query_len = hi && hi->query ? strlen(hi->query) : 0;
+	/* RRQ wire size is 9+query_len; +1 because string_init_add writes a NUL at s[len]. */
+	char *query = malloc(9 + query_len + 1);
+	if (!query)
+		return NULL;
 	query[0] = 0;
 	query[1] = 1;
-	strlcpy(query+2, hi->query, query_len+1);
-	query[3+query_len] = 0;
-	strlcpy(query+3+query_len, "octet", 6);
-	//return string_init_alloc("\0\1sendfile.txt\0octet\0", 21);
-	return string_init_add(query, 9+query_len, 9+query_len);
+	if (hi && hi->query)
+		strlcpy(query + 2, hi->query, query_len + 1);
+	else
+		query[2] = 0;
+	strlcpy(query + 3 + query_len, "octet", 6);
+	return string_init_add(query, 9 + query_len, 9 + query_len);
 }
 
 void tftp_parser_push()
