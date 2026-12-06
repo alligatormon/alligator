@@ -3600,10 +3600,12 @@ void api_test_parser_tftp_and_gearmand()
 
     char tftp_query[] = "\0\1sendfile.txt\0octet\0";
     carg->mesg = tftp_query;
+    /* sizeof includes the C string terminator; RRQ wire size excludes it. */
+    carg->mesg_len = sizeof(tftp_query) - 1;
     char tftp_reply[] = {0, 3, 0, 1, 'O', 'K', 0};
     tftp_handler(tftp_reply, sizeof(tftp_reply), carg);
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, carg->parser_status);
-    metric_test_run(CMP_EQUAL, "tftp_file_exists", "tftp_file_exists", 1);
+    metric_test_run(CMP_EQUAL, "tftp_file_exists{name=\"sendfile.txt\"}", "tftp_file_exists", 1);
 
     char *gearmand_msg = "fnA\t1\t2\t3\n.\n";
     carg->parser_status = 0;

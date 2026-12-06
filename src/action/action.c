@@ -40,23 +40,6 @@ static void action_merge_action_env(alligator_ht *dst, action_node *an)
 		alligator_ht_foreach_arg(an->env, env_struct_duplicate_foreach, dst);
 }
 
-static size_t action_http_query_size_with_body(char *http_data, size_t body_size)
-{
-	char *headers_end;
-	if (!http_data)
-		return 0;
-
-	headers_end = strstr(http_data, "\r\n\r\n");
-	if (headers_end)
-		return (size_t)(headers_end - http_data) + 4 + body_size;
-
-	headers_end = strstr(http_data, "\n\n");
-	if (headers_end)
-		return (size_t)(headers_end - http_data) + 2 + body_size;
-
-	return strlen(http_data);
-}
-
 void action_query_foreach_process(query_struct *qs, action_node *an, void *val, int type)
 {
 	glog(L_DEBUG, "an %p: qs %p: qs->key %s, count: %"u64"\n", an, qs, qs->key, qs->count);
@@ -217,8 +200,9 @@ void action_run_process(char *name, char *namespace, metric_query_context *mqc, 
 				snprintf(key_base, 256, "%s:clickhouse_action_query:%zu", hi->host, ms->str[i]->l);
 
 			char *http_data = gen_http_query(HTTP_POST, hi->query, NULL, hi->host, "alligator", NULL, "1.0", env, NULL, ms->str[i]);
+			size_t http_data_size = http_query_size_with_body(http_data, ms->str[i]->l);
 			action_run_log(dry, "run action clickhouse %s\n", name);
-			action_run_oneshot(an, oneshot_carg, an->expr, an->expr_len, http_data, strlen(http_data), clickhouse_response_catch, "clickhouse_response_catch", NULL, key_base, NULL, NULL, 0, NULL, env, scheduler_name);
+			action_run_oneshot(an, oneshot_carg, an->expr, an->expr_len, http_data, http_data_size, clickhouse_response_catch, "clickhouse_response_catch", NULL, key_base, NULL, NULL, 0, NULL, env, scheduler_name);
 
 			alligator_ht_foreach_arg(env, env_struct_free, env);
 			alligator_ht_done(env);
@@ -247,8 +231,9 @@ void action_run_process(char *name, char *namespace, metric_query_context *mqc, 
 						name, ms->l, ms->str[i]->l);
 
 			char *http_data = gen_http_query(HTTP_POST, hi->query, NULL, hi->host, "alligator", NULL, "1.0", env, NULL, ms->str[i]);
+			size_t http_data_size = http_query_size_with_body(http_data, ms->str[i]->l);
 			action_run_log(dry, "run action pg %s\n", name);
-			action_run_oneshot(an, oneshot_carg, an->expr, an->expr_len, http_data, strlen(http_data), clickhouse_response_catch, "clickhouse_response_catch", NULL, key_base, NULL, NULL, 0, NULL, env, scheduler_name);
+			action_run_oneshot(an, oneshot_carg, an->expr, an->expr_len, http_data, http_data_size, clickhouse_response_catch, "clickhouse_response_catch", NULL, key_base, NULL, NULL, 0, NULL, env, scheduler_name);
 
 			alligator_ht_foreach_arg(env, env_struct_free, env);
 			alligator_ht_done(env);
@@ -352,7 +337,7 @@ void action_run_process(char *name, char *namespace, metric_query_context *mqc, 
 				env_struct_push_alloc(env, "Content-Type", "text/plain; charset=utf-8");
 
 			char *http_data = gen_http_query(HTTP_POST, hi->query, NULL, hi->host, "alligator", NULL, "1.0", env, NULL, body);
-			size_t http_data_size = action_http_query_size_with_body(http_data, body->l);
+			size_t http_data_size = http_query_size_with_body(http_data, body->l);
 			free(body->s);
 			body->s = NULL;
 			action_run_log(dry, "run action http %s\n", name);

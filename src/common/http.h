@@ -17,6 +17,9 @@ typedef struct http_arg
 } http_arg;
 
 char* gen_http_query(int http_type, char *method_query, char *append_query, char *host, char *useragent, char *auth, char *httpver, void *env_arg, void *proxy_settings, string *body);
+/* Full wire size of gen_http_query() output: header bytes through \r\n\r\n plus body_size.
+ * Needed when the body may contain embedded NULs (strlen would truncate). */
+size_t http_query_size_with_body(const char *http_data, size_t body_size);
 alligator_ht* http_get_args(char *str, size_t size);
 int http_arg_compare(const void* arg, const void* obj);
 char *http_get_param(alligator_ht *args, char *key);

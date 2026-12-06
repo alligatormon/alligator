@@ -126,6 +126,24 @@ char* gen_http_query(int http_type, char *method_query, char *append_query, char
 	return buf;
 }
 
+size_t http_query_size_with_body(const char *http_data, size_t body_size)
+{
+	const char *headers_end;
+
+	if (!http_data)
+		return 0;
+
+	headers_end = strstr(http_data, "\r\n\r\n");
+	if (headers_end)
+		return (size_t)(headers_end - http_data) + 4 + body_size;
+
+	headers_end = strstr(http_data, "\n\n");
+	if (headers_end)
+		return (size_t)(headers_end - http_data) + 2 + body_size;
+
+	return strlen(http_data);
+}
+
 uint64_t urlencode(char *dest, size_t dest_cap, char *src, size_t src_len)
 {
 	uint64_t out_len = 0;

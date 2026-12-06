@@ -6,6 +6,20 @@
 #include "common/logs.h"
 #include "main.h"
 
+/* RRQ/WRQ wire: opcode(2) + filename\0 + mode\0. Do not use strlen(mesg): opcode starts with NUL. */
+static const char *tftp_rrq_filename(const char *mesg, size_t mesg_len)
+{
+	size_t i;
+
+	if (!mesg || mesg_len < 3)
+		return "";
+	for (i = 2; i < mesg_len; i++) {
+		if (mesg[i] == '\0')
+			return mesg + 2;
+	}
+	return "";
+}
+
 void tftp_handler(char *metrics, size_t size, context_arg *carg)
 {
 	if (!metrics || size < 4)
@@ -21,7 +35,7 @@ void tftp_handler(char *metrics, size_t size, context_arg *carg)
 		carglog(carg, L_DEBUG, "tftp: error packet message='%s'\n", metrics+4);
 	}
 	carglog(carg, L_TRACE, "tftp: block id=%d:%d exists=%"u64"\n", metrics[2], metrics[3], val);
-	const char *fname = (carg && carg->mesg && strlen(carg->mesg) > 2) ? (carg->mesg + 2) : "";
+	const char *fname = tftp_rrq_filename(carg ? carg->mesg : NULL, carg ? carg->mesg_len : 0);
 	namespace_metric_family_set(NULL, carg, "tftp_file_exists", METRIC_TYPE_GAUGE, "TFTP file presence probe result.");
 	metric_add_labels("tftp_file_exists", &val, DATATYPE_UINT, carg, "name", (char*)fname);
 	carg->parser_status = 1;

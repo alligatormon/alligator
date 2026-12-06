@@ -221,10 +221,12 @@ void probe_router(string *response, http_reply_data* http_data, context_arg *car
 			return;
 		}
 		char *http_host = hostname ? hostname : hi->host;
+		size_t body_len = req_body ? req_body->l : 0;
 		char *http_query = gen_http_query(pn->method, hi->query, NULL, http_host, "alligator", hi->auth, NULL, pn->env, NULL, req_body);
+		size_t http_query_len = http_query_size_with_body(http_query, body_len);
 		if (req_body)
 			string_free(req_body);
-		new_carg = context_arg_json_fill(NULL, hi, blackbox_null, "blackbox_null", http_query, 0, NULL, NULL, 0, carg->loop, pn->env, pn->follow_redirects, NULL, 0);
+		new_carg = context_arg_json_fill(NULL, hi, blackbox_null, "blackbox_null", http_query, http_query_len, NULL, NULL, 0, carg->loop, pn->env, pn->follow_redirects, NULL, 0);
 	}
 	else
 	{

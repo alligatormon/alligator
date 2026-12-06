@@ -2294,10 +2294,35 @@ void test_probe_blackbox_modules()
         assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "{\"from\":\"file\"}", req->s);
         {
             char *q = gen_http_query(pn->method, "/", NULL, "example.com", "alligator", NULL, NULL, NULL, NULL, req);
+            size_t qlen;
             assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, q);
             assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(q, "POST /") != NULL);
             assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(q, "{\"from\":\"file\"}") != NULL);
+            qlen = http_query_size_with_body(q, req->l);
+            assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+                qlen == (size_t)(strstr(q, "\r\n\r\n") - q) + 4 + req->l);
             free(q);
+        }
+        /* Embedded NUL in body: strlen(http_query) truncates; wire size must use body->l. */
+        {
+            char raw[8] = {'p', 'r', 'e', '\0', 'p', 'o', 's', 't'};
+            string *bin = string_init_alloc(raw, 8);
+            char *q;
+            size_t qlen;
+            char *hdr_end;
+            assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, bin);
+            assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 8, (int)bin->l);
+            q = gen_http_query(HTTP_POST, "/", NULL, "example.com", "alligator", NULL, NULL, NULL, NULL, bin);
+            assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, q);
+            hdr_end = strstr(q, "\r\n\r\n");
+            assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, hdr_end);
+            qlen = http_query_size_with_body(q, bin->l);
+            assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, qlen > strlen(q));
+            assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+                qlen == (size_t)(hdr_end - q) + 4 + bin->l);
+            assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, memcmp(hdr_end + 4, raw, 8));
+            free(q);
+            string_free(bin);
         }
         string_free(req);
         {
