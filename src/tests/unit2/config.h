@@ -7901,11 +7901,75 @@ void test_match_rules_regex_paths()
     match_push(mr, "/[/", strlen("/[/"));
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, mr->head != NULL);
 
+    /* too-short regex must not crash (no VLA wrap on "/") */
+    match_push(mr, "/", strlen("/"));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, match_mapper(mr, "foobar", strlen("foobar"), "n"));
+
     /* hash deletion path */
     match_del(mr, "postgres", strlen("postgres"));
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, match_mapper(mr, "postgres", strlen("postgres"), "n"));
 
     match_free(mr);
+}
+
+static void ut_cadvisor_copy_field(char *dst, size_t dstsz, const char *src, size_t token_len)
+{
+    size_t n = token_len;
+
+    if (n > dstsz - 1)
+        n = dstsz - 1;
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
+void test_cadvisor_field_token_bounds()
+{
+    char disk_id[41];
+    char readbuf[128];
+    size_t read_size;
+    size_t i;
+
+    /* blkio line: disk id is only the major:minor token */
+    snprintf(readbuf, sizeof(readbuf), "8:0 Read 123\n");
+    read_size = strcspn(readbuf, " \t");
+    ut_cadvisor_copy_field(disk_id, sizeof(disk_id), readbuf, read_size);
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "8:0", disk_id);
+
+    /* mountpoint / device name token stops at whitespace */
+    {
+        char mountpoint[1000];
+        const char *buf = "dm-0 rest-of-diskstats-line";
+
+        read_size = strcspn(buf, " \t");
+        ut_cadvisor_copy_field(mountpoint, sizeof(mountpoint), buf, read_size);
+        assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "dm-0", mountpoint);
+    }
+    {
+        char devname[1000];
+        char tmp[1000];
+        size_t devsize;
+
+        strlcpy(devname, "/dev/", 6);
+        snprintf(tmp, sizeof(tmp), "nvme0n1 p1 w2");
+        devsize = strcspn(tmp, " \t");
+        if (devsize > sizeof(devname) - 5 - 1)
+            devsize = sizeof(devname) - 5 - 1;
+        memcpy(devname + 5, tmp, devsize);
+        devname[5 + devsize] = '\0';
+        assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "/dev/nvme0n1", devname);
+    }
+
+    /* overlong id: cap at dest-1, do not swallow trailing fields after a space */
+    memset(readbuf, 'A', 60);
+    readbuf[60] = ' ';
+    memcpy(readbuf + 61, "BBB", 4);
+    read_size = strcspn(readbuf, " \t");
+    ut_cadvisor_copy_field(disk_id, sizeof(disk_id), readbuf, read_size);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 40, (int)strlen(disk_id));
+    for (i = 0; i < 40; ++i)
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 'A', disk_id[i]);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, disk_id[40]);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 'B', readbuf[61]);
 }
 
 void test_query_except_parse_match_dump()

@@ -276,8 +276,13 @@ void libvirt_ifstat(virDomainPtr d, char *id, char *name) {
 
 		nodetmp += 5;
 		char devname[128];
+		size_t toklen = strcspn(nodetmp, "'\" />");
+		size_t n = toklen;
 
-		strlcpy(devname, nodetmp, strcspn(nodetmp, "'\" />")+1);
+		if (n > sizeof(devname) - 1)
+			n = sizeof(devname) - 1;
+		memcpy(devname, nodetmp, n);
+		devname[n] = '\0';
 		libvirt_if_dev_stats(d, id, name, devname);
 
 		tmp += end;
@@ -446,8 +451,13 @@ void libvirt_blkio(virDomainPtr d, char *id, char *name) {
 
 		nodetmp += 5;
 		char devname[128];
+		size_t toklen = strcspn(nodetmp, "'\" />");
+		size_t n = toklen;
 
-		strlcpy(devname, nodetmp, strcspn(nodetmp, "'\" />")+1);
+		if (n > sizeof(devname) - 1)
+			n = sizeof(devname) - 1;
+		memcpy(devname, nodetmp, n);
+		devname[n] = '\0';
 		libvirt_get_blkio_info(d, id, name, devname);
 
 		tmp += end;

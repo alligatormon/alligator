@@ -435,7 +435,12 @@ alligator_ht* get_disk_ids_names(alligator_ht* mlist_hash)
 		mnt_list *mlist = NULL;
 		if (mlist_hash)
 		{
-			strlcpy(mountpoint, buf, strcspn(buf, " ")+1);
+			size_t token_len = strcspn(buf, " \t");
+			size_t mp_n = token_len;
+			if (mp_n > sizeof(mountpoint) - 1)
+				mp_n = sizeof(mountpoint) - 1;
+			memcpy(mountpoint, buf, mp_n);
+			mountpoint[mp_n] = '\0';
 			uint32_t id_hash = tommy_strhash_u32(0, mountpoint);
 			mlist = alligator_ht_search(mlist_hash, mlist_hash_compare, mountpoint, id_hash);
 		}
@@ -447,7 +452,10 @@ alligator_ht* get_disk_ids_names(alligator_ht* mlist_hash)
 		else
 		{
 			devsize = strcspn(tmp, " \t");
-			strlcpy(devname+5, tmp, devsize+1);
+			if (devsize > sizeof(devname) - 5 - 1)
+				devsize = sizeof(devname) - 5 - 1;
+			memcpy(devname + 5, tmp, devsize);
+			devname[5 + devsize] = '\0';
 			strlcpy(dlid->devname, devname, 1000);
 		}
 
@@ -617,7 +625,11 @@ void cgroup_get_diskinfo(alligator_ht* dlid_hash, char *prefix, char *cntid, cha
 	while(fgets(readbuf, PATH_SIZE, fd))
 	{
 		size_t read_size = strcspn(readbuf, " \t");
-		strlcpy(disk_id, readbuf, read_size+1);
+		size_t id_n = read_size;
+		if (id_n > sizeof(disk_id) - 1)
+			id_n = sizeof(disk_id) - 1;
+		memcpy(disk_id, readbuf, id_n);
+		disk_id[id_n] = '\0';
 
 		tmp = readbuf + read_size;
 		tmp += strspn(tmp, " \t");
@@ -694,7 +706,11 @@ void cgroup2_get_diskinfo(context_arg *carg, alligator_ht* dlid_hash, char *pref
 	while(fgets(readbuf, PATH_SIZE, fd))
 	{
 		size_t read_size = strcspn(readbuf, " \t");
-		strlcpy(disk_id, readbuf, read_size+1);
+		size_t id_n = read_size;
+		if (id_n > sizeof(disk_id) - 1)
+			id_n = sizeof(disk_id) - 1;
+		memcpy(disk_id, readbuf, id_n);
+		disk_id[id_n] = '\0';
 
 		tmp = readbuf + read_size;
 		tmp += strspn(tmp, " \t");
@@ -792,7 +808,13 @@ static void cgroup_blkio_total(alligator_ht* dlid_hash, char *prefix, char *cnti
 
 		if (!read_size)
 			continue;
-		strlcpy(disk_id, readbuf, read_size + 1);
+		{
+			size_t id_n = read_size;
+			if (id_n > sizeof(disk_id) - 1)
+				id_n = sizeof(disk_id) - 1;
+			memcpy(disk_id, readbuf, id_n);
+			disk_id[id_n] = '\0';
+		}
 		tmp = readbuf + read_size;
 		tmp += strspn(tmp, " \t");
 		if (strncmp(tmp, "Total", 5))

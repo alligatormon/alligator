@@ -919,19 +919,33 @@ void match_push(match_rules *mrules, char *str, size_t len)
 {
 	if(*str == '/')
 	{	// chained regex
-		char strnormalized[len-2];
-		strlcpy(strnormalized, str+1, len-1);
+		if (len < 3)
+		{
+			glog(L_ERROR, "ERROR: invalid regex match rule (too short): '%.*s'\n",
+			     (int)(len > 64 ? 64 : len), str);
+			return;
+		}
+		size_t interior_len = len - 2;
+		char *strnormalized = malloc(interior_len + 1);
+		if (!strnormalized)
+			return;
+		memcpy(strnormalized, str + 1, interior_len);
+		strnormalized[interior_len] = '\0';
 		const char *pcreErrorStr;
 		int pcreErrorOffset;
-		regex_list *node = malloc(sizeof(regex_list));;
+		regex_list *node = malloc(sizeof(regex_list));
+		if (!node) {
+			free(strnormalized);
+			return;
+		}
 		node->next = NULL;
-		node->name = strdup(strnormalized);
-		metric_name_normalizer(node->name, strlen(node->name));
 		node->jstack = pcre_jit_stack_alloc(1000,10000);
 		node->re_compiled = pcre_compile(strnormalized, 0, &pcreErrorStr, &pcreErrorOffset, NULL);
 		if(!node->re_compiled)
 		{
 			glog(L_ERROR, "ERROR: Could not compile '%s': %s\n", strnormalized, pcreErrorStr);
+			pcre_jit_stack_free(node->jstack);
+			free(strnormalized);
 			free(node);
 			return;
 		}
@@ -940,9 +954,25 @@ void match_push(match_rules *mrules, char *str, size_t len)
 		if(pcreErrorStr)
 		{
 			glog(L_ERROR, "ERROR: Could not study '%s': %s\n", strnormalized, pcreErrorStr);
+			pcre_jit_stack_free(node->jstack);
+			pcre_free(node->re_compiled);
+			free(strnormalized);
 			free(node);
 			return;
 		}
+
+		node->name = strdup(strnormalized);
+		free(strnormalized);
+		if (!node->name)
+		{
+			pcre_jit_stack_free(node->jstack);
+			if (node->pcre_extra)
+				pcre_free_study(node->pcre_extra);
+			pcre_free(node->re_compiled);
+			free(node);
+			return;
+		}
+		metric_name_normalizer(node->name, strlen(node->name));
 
 		if (mrules->tail && mrules->head)
 		{
