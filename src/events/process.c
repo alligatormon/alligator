@@ -419,6 +419,22 @@ void timeout_exec_sentinel(uv_timer_t* timer) {
 		carglog(carg, L_ERROR, "Error kill process with pid %d: %s\n", carg->child_req.pid, uv_strerror(err));
 }
 
+static void string_cat_shell_single_quoted(string *st, const char *s, size_t l)
+{
+	size_t i;
+
+	if (!st || !s)
+		return;
+	string_cat(st, "'", 1);
+	for (i = 0; i < l; i++) {
+		if (s[i] == '\'')
+			string_cat(st, "'\\''", 4);
+		else
+			string_cat(st, (char *)(s + i), 1);
+	}
+	string_cat(st, "'", 1);
+}
+
 void env_struct_process(void *funcarg, void* arg)
 {
 	env_struct *es = arg;
@@ -426,9 +442,9 @@ void env_struct_process(void *funcarg, void* arg)
 
 	string_cat(stemplate, "export ", 7);
 	string_cat(stemplate, es->k, strlen(es->k));
-	string_cat(stemplate, "='", 2);
-	string_cat(stemplate, es->v, strlen(es->v));
-	string_cat(stemplate, "'\n", 2);
+	string_cat(stemplate, "=", 1);
+	string_cat_shell_single_quoted(stemplate, es->v, strlen(es->v));
+	string_cat(stemplate, "\n", 2);
 }
 
 void process_insert(void *arg)
@@ -454,9 +470,9 @@ static int process_build_script(context_arg *carg)
 
 	if (carg->stdin_s && carg->stdin_l)
 	{
-		string_cat(stemplate, "echo '", 6);
-		string_cat(stemplate, carg->stdin_s, carg->stdin_l);
-		string_cat(stemplate, "' | '", 4);
+		string_cat(stemplate, "echo ", 5);
+		string_cat_shell_single_quoted(stemplate, carg->stdin_s, carg->stdin_l);
+		string_cat(stemplate, " | '", 4);
 	}
 
 	string_cat(stemplate, carg->host, strlen(carg->host));

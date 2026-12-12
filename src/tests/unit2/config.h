@@ -48,6 +48,7 @@
 #include "puppeteer/puppeteer.h"
 #include "chromecdp/chromecdp.h"
 #include "api/api.h"
+#include "events/process.h"
 #include "router/router.h"
 #include "grok/type.h"
 #include "amtail/type.h"
@@ -5937,10 +5938,68 @@ void test_http_follow_redirect_rejects_exec(void)
     root = http_follow_redirect_aggregate(&src, &hrdata);
     assert_ptr_null(__FILE__, __FUNCTION__, __LINE__, root);
 
-    hrdata.location = (char *)"https://next.example/metrics";
+    hrdata.location = (char *)"http://unix:/var/run/docker.sock:/containers/json";
+    root = http_follow_redirect_aggregate(&src, &hrdata);
+    assert_ptr_null(__FILE__, __FUNCTION__, __LINE__, root);
+
+    hrdata.location = (char *)"http://127.0.0.1/metrics";
     root = http_follow_redirect_aggregate(&src, &hrdata);
     assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, root);
     json_decref(root);
+}
+
+void test_url_scheme_unix_transport_in_scheme(void)
+{
+    static const char *dockersock = "http://unix:/var/run/docker.sock:/containers/json";
+    static const char *scheme_urls[] = {
+        "http://unix:/var/run/docker.sock:/containers/json",
+        "https://unix:/var/run/docker.sock:/containers/json",
+        "tcp://unix:/var/run/docker.sock:/containers/json",
+        "tls://unix:/var/run/docker.sock:/containers/json",
+        "udp://unix:/var/run/docker.sock:/containers/json",
+        "dtls://unix:/var/run/docker.sock:/containers/json",
+        "fastcgi://unix:/var/run/docker.sock:/containers/json",
+        NULL
+    };
+    size_t i;
+    host_aggregator_info *hi;
+    http_reply_data hd = {0};
+
+    url_scheme_allow_init_default();
+    for (i = 0; scheme_urls[i]; i++)
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, url_scheme_allowed(scheme_urls[i]));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, url_scheme_allowed("unix:///var/run/docker.sock"));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, url_scheme_allowed("unixgram:///tmp/sock"));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, url_scheme_allowed("http://127.0.0.1/metrics"));
+
+    hi = parse_url((char *)dockersock, strlen(dockersock));
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, hi);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, APROTO_UNIX, hi->transport);
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "/var/run/docker.sock", hi->host);
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "/containers/json", hi->query);
+    url_free(hi);
+
+    http_api_v1(NULL, NULL, "{\"url_scheme_allow\":[\"http\",\"https\",\"tcp\",\"tls\",\"udp\",\"dtls\",\"fastcgi\",\"unix\"]}");
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, url_scheme_allowed(dockersock));
+
+    hd.method = HTTP_METHOD_POST;
+    hd.body = "{\"url_scheme_allow\":[\"exec\"]}";
+    {
+        string *resp = string_init(64);
+        http_api_v1(resp, &hd, NULL);
+        string_free(resp);
+    }
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, url_scheme_allowed(dockersock));
+
+    url_scheme_allow_init_default();
+
+#ifdef __linux__
+    {
+        uint64_t agg_n = alligator_ht_count(ac->aggregators);
+        http_api_v1_untrusted("{\"system\":{\"cadvisor\":{}}}");
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, (int)agg_n, (int)alligator_ht_count(ac->aggregators));
+    }
+#endif
 }
 
 void test_url_scheme_allow_default_and_api(void)
@@ -6237,6 +6296,174 @@ void test_kubernetes_annotation_proto_exec_rejected(void)
     alligator_ht_foreach_arg(&hash, kubernetes_endpoint_port_free, &hash);
     alligator_ht_done(&hash);
     json_decref(annotations);
+}
+
+static json_t *ut_kubernetes_pod_scrape_fixture(const char *handler, const char *proto, const char *path)
+{
+    json_t *pod = json_object();
+    json_t *metadata = json_object();
+    json_t *annotations = json_object();
+    json_t *spec = json_object();
+    json_t *containers = json_array();
+    json_t *container = json_object();
+    json_t *ports = json_array();
+    json_t *port = json_object();
+    json_t *status = json_object();
+
+    json_object_set_new(annotations, "alligator/scrape", json_string("true"));
+    json_object_set_new(annotations, "alligator/metrics-handler", json_string(handler));
+    json_object_set_new(annotations, "alligator/metrics-proto", json_string(proto));
+    if (path)
+        json_object_set_new(annotations, "alligator/metrics-path", json_string(path));
+    json_object_set_new(metadata, "namespace", json_string("default"));
+    json_object_set_new(metadata, "name", json_string("ut-k8s-pod"));
+    json_object_set_new(metadata, "uid", json_string("ut-k8s-uid"));
+    json_object_set_new(metadata, "annotations", annotations);
+    json_object_set_new(port, "name", json_string("metrics"));
+    json_object_set_new(port, "containerPort", json_integer(8080));
+    json_array_append_new(ports, port);
+    json_object_set_new(container, "name", json_string("app"));
+    json_object_set_new(container, "ports", ports);
+    json_array_append_new(containers, container);
+    json_object_set_new(spec, "containers", containers);
+    json_object_set_new(status, "phase", json_string("Running"));
+    json_object_set_new(status, "podIP", json_string("10.0.0.8"));
+    json_object_set_new(pod, "metadata", metadata);
+    json_object_set_new(pod, "spec", spec);
+    json_object_set_new(pod, "status", status);
+    return pod;
+}
+
+void test_kubernetes_reconcile_pod_scrape_url_hardening(void)
+{
+    context_arg carg = {0};
+    uint64_t before;
+    json_t *pod;
+    char url[255];
+    host_aggregator_info *hi;
+
+    url_scheme_allow_init_default();
+    snprintf(url, sizeof(url), "http://%s:%u%s", "10.0.0.8", 8080, "/metrics");
+    hi = parse_url(url, strlen(url));
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, hi);
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "10.0.0.8", hi->host);
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "8080", hi->port);
+    url_free(hi);
+
+    before = alligator_ht_count(ac->aggregators);
+
+    pod = ut_kubernetes_pod_scrape_fixture("prometheus_metrics", "http", "@203.0.113.5:9/x");
+    kubernetes_reconcile_pod(pod, &carg, NULL);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, (int)before, (int)alligator_ht_count(ac->aggregators));
+    json_decref(pod);
+
+    pod = ut_kubernetes_pod_scrape_fixture("prometheus_metrics", "http://203.0.113.5", "/metrics");
+    kubernetes_reconcile_pod(pod, &carg, NULL);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, (int)before, (int)alligator_ht_count(ac->aggregators));
+    json_decref(pod);
+
+    pod = ut_kubernetes_pod_scrape_fixture("kubernetes_endpoint", "http", "/metrics");
+    kubernetes_reconcile_pod(pod, &carg, NULL);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, (int)before, (int)alligator_ht_count(ac->aggregators));
+    json_decref(pod);
+
+    {
+        alligator_ht hash = {0};
+        kubernetes_endpoint_port *kubeport;
+
+        alligator_ht_init(&hash);
+        pod = ut_kubernetes_pod_scrape_fixture("http", "http", "/metrics");
+        kubernetes_ports_from_annotations(json_object_get(json_object_get(pod, "metadata"), "annotations"),
+            &hash, &carg);
+        kubeport = alligator_ht_search(&hash, kubernetes_endpoint_port_compare, "metrics",
+            tommy_strhash_u32(0, "metrics"));
+        assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, kubeport);
+        assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "http", kubeport->handler);
+        assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "http", kubeport->proto);
+        alligator_ht_foreach_arg(&hash, kubernetes_endpoint_port_free, &hash);
+        alligator_ht_done(&hash);
+        json_decref(pod);
+    }
+
+    pod = ut_kubernetes_pod_scrape_fixture("prometheus_metrics", "http", "/metrics");
+    kubernetes_reconcile_pod(pod, &carg, NULL);
+    json_decref(pod);
+}
+
+static void ut_process_test_teardown(context_arg *carg)
+{
+    if (!carg)
+        return;
+    if (carg->process_spawner_registered)
+        alligator_ht_remove_existing(ac->process_spawner, &(carg->node));
+    carg->process_spawner_registered = 0;
+    free(carg->exec_script);
+    carg->exec_script = NULL;
+    if (carg->args) {
+        free(carg->args[1]);
+        free(carg->args);
+        carg->args = NULL;
+    }
+    free(carg->key);
+    free(carg);
+}
+
+void test_process_exec_script_shell_quoting(void)
+{
+    context_arg *carg;
+    char payload[] = "hello'world";
+    char lone[] = "'";
+    char plain[] = "hello";
+    alligator_ht *env;
+
+    carg = calloc(1, sizeof(*carg));
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, carg);
+    strlcpy(carg->host, "probebin", sizeof(carg->host));
+    carg->key = strdup("ut-proc-quote-stdin");
+    carg->stdin_s = payload;
+    carg->stdin_l = strlen(payload);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, process_client(carg));
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, carg->exec_script);
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__,
+        "echo 'hello\047\134\047\047world' | 'probebin\n", carg->exec_script);
+    ut_process_test_teardown(carg);
+
+    carg = calloc(1, sizeof(*carg));
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, carg);
+    strlcpy(carg->host, "probebin", sizeof(carg->host));
+    carg->key = strdup("ut-proc-quote-lone");
+    carg->stdin_s = lone;
+    carg->stdin_l = 1;
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, process_client(carg));
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__,
+        "echo '\047\134\047\047' | 'probebin\n", carg->exec_script);
+    ut_process_test_teardown(carg);
+
+    carg = calloc(1, sizeof(*carg));
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, carg);
+    strlcpy(carg->host, "probebin", sizeof(carg->host));
+    carg->key = strdup("ut-proc-quote-plain");
+    carg->stdin_s = plain;
+    carg->stdin_l = strlen(plain);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, process_client(carg));
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__,
+        "echo 'hello' | 'probebin\n", carg->exec_script);
+    ut_process_test_teardown(carg);
+
+    env = alligator_ht_init(NULL);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, env);
+    env_struct_push_alloc(env, "UT_ENV", "a'b");
+    carg = calloc(1, sizeof(*carg));
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, carg);
+    strlcpy(carg->host, "probebin", sizeof(carg->host));
+    carg->key = strdup("ut-proc-quote-env");
+    carg->env = env;
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, process_client(carg));
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, strstr(carg->exec_script, "export UT_ENV="));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+        strstr(carg->exec_script, "export UT_ENV='a'b'") != NULL);
+    ut_process_test_teardown(carg);
+    env_free(env);
 }
 
 void test_http_follow_redirect_copy_tls(void)

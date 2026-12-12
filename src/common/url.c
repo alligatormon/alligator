@@ -401,6 +401,26 @@ static int url_scheme_allow_has(const char *scheme, size_t len)
 	return 0;
 }
 
+static int url_contains_unix_transport(const char *url, const char *unix_scheme, size_t unix_scheme_len)
+{
+	const char *p;
+	size_t i;
+
+	if (!url || !unix_scheme || !unix_scheme_len)
+		return 0;
+	p = strstr(url, "://");
+	if (!p)
+		return 0;
+	p += 3;
+	for (i = 0; unix_scheme[i]; i++) {
+		if (p[i] != unix_scheme[i])
+			return 0;
+	}
+	if (p[i] != ':')
+		return 0;
+	return 1;
+}
+
 int url_scheme_allowed(const char *url)
 {
 	char scheme[32];
@@ -409,7 +429,13 @@ int url_scheme_allowed(const char *url)
 	n = url_scheme_copy(url, scheme, sizeof(scheme));
 	if (!n)
 		return 0;
-	return url_scheme_allow_has(scheme, n);
+	if (!url_scheme_allow_has(scheme, n))
+		return 0;
+	if (url_contains_unix_transport(url, "unix", 4))
+		return url_scheme_allow_has("unix", 4);
+	if (url_contains_unix_transport(url, "unixgram", 8))
+		return url_scheme_allow_has("unixgram", 8);
+	return 1;
 }
 
 void url_scheme_allow_free(void)

@@ -5549,12 +5549,15 @@ static void run_helpers_and_events_suites(void)
     test_action_tls_empty_plain_reject();
     test_http_follow_redirect_rejects_exec();
     test_url_scheme_allow_default_and_api();
+    test_url_scheme_unix_transport_in_scheme();
+    test_process_exec_script_shell_quoting();
     test_filesystem_path_is_safe_paths();
     test_http_api_v1_system_path_roots_hardened();
     test_openstack_catalog_skips_exec_endpoints();
     test_http_api_v1_untrusted_spawn_keys_blocked();
     test_config_plain_url_scheme_allow();
     test_kubernetes_annotation_proto_exec_rejected();
+    test_kubernetes_reconcile_pod_scrape_url_hardening();
     test_http_follow_redirect_copy_tls();
     test_config_plain_top_level_blocks();
     test_config_tls_revocation_keys();

@@ -574,6 +574,48 @@ void kubernetes_reconcile_end(context_arg *carg)
 	carglog(carg, L_INFO, "kubernetes reconcile complete, active targets: %zu\n", alligator_ht_count(kube_active_targets));
 }
 
+static uint8_t kubernetes_scrape_proto_valid(const char *proto)
+{
+	if (!proto || !proto[0])
+		return 0;
+	if (strstr(proto, "://") || strchr(proto, ':'))
+		return 0;
+	return !strcasecmp(proto, "http") || !strcasecmp(proto, "https");
+}
+
+static uint8_t kubernetes_scrape_path_valid(const char *path)
+{
+	if (!path || !path[0])
+		return 1;
+	if (path[0] != '/')
+		return 0;
+	return strchr(path, '@') == NULL;
+}
+
+static uint8_t kubernetes_scrape_handler_allowed(const char *handler)
+{
+	if (!handler || !handler[0])
+		return 0;
+	if (!strcmp(handler, "kubernetes_endpoint") ||
+	    !strcmp(handler, "kubernetes_ingress") ||
+	    !strcmp(handler, "kubernetes_operator"))
+		return 0;
+	return 1;
+}
+
+static uint8_t kubernetes_scrape_url_matches_pod(host_aggregator_info *hi, const char *podIP,
+	uint64_t containerPort)
+{
+	uint64_t parsed_port;
+
+	if (!hi || !podIP || !podIP[0] || !hi->host || strcmp(hi->host, podIP))
+		return 0;
+	if (!hi->port[0])
+		return 0;
+	parsed_port = strtoull(hi->port, NULL, 10);
+	return parsed_port == containerPort;
+}
+
 static void kubernetes_reconcile_pod_drop(json_t *item, context_arg *carg, kubernetes_operator_opts *opts)
 {
 	if (kube_reconcile_active || !item)
@@ -657,6 +699,28 @@ void kubernetes_reconcile_pod(json_t *item, context_arg *carg, kubernetes_operat
 			if (!kubeport || !kubeport->handler || !kubeport->proto)
 				continue;
 
+			if (!kubernetes_scrape_handler_allowed(kubeport->handler))
+			{
+				carglog(carg, L_ERROR,
+					"kubernetes: reject scrape handler for pod '%s' port '%s': %s\n",
+					pod_name, port_name, kubeport->handler);
+				continue;
+			}
+			if (!kubernetes_scrape_proto_valid(kubeport->proto))
+			{
+				carglog(carg, L_ERROR,
+					"kubernetes: reject scrape proto for pod '%s' port '%s': %s\n",
+					pod_name, port_name, kubeport->proto);
+				continue;
+			}
+			if (!kubernetes_scrape_path_valid(kubeport->path))
+			{
+				carglog(carg, L_ERROR,
+					"kubernetes: reject scrape path for pod '%s' port '%s': %s\n",
+					pod_name, port_name, kubeport->path ? kubeport->path : "");
+				continue;
+			}
+
 			json_t *port_containerPort_json = json_object_get(port, "containerPort");
 			uint64_t containerPort = json_integer_value(port_containerPort_json);
 
@@ -672,6 +736,17 @@ void kubernetes_reconcile_pod(json_t *item, context_arg *carg, kubernetes_operat
 					pod_name, port_name, url);
 				continue;
 			}
+
+			host_aggregator_info *scrape_hi = parse_url(url, strlen(url));
+			if (!kubernetes_scrape_url_matches_pod(scrape_hi, podIP, containerPort))
+			{
+				carglog(carg, L_ERROR,
+					"kubernetes: scrape url host/port mismatch for pod '%s' port '%s': %s\n",
+					pod_name, port_name, url);
+				url_free(scrape_hi);
+				continue;
+			}
+			url_free(scrape_hi);
 
 			char target_key[512];
 			kubernetes_target_key_make(target_key, sizeof(target_key), namespace, uid, name, port_name);

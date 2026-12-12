@@ -601,6 +601,12 @@ json_t *http_follow_redirect_aggregate(context_arg *carg, http_reply_data *hrdat
 				hrdata->location);
 			return NULL;
 		}
+		if (strstr(hrdata->location, "://unix:") || strstr(hrdata->location, "://unixgram:"))
+		{
+			carglog(carg, L_ERROR, "http follow_redirect: reject unix transport in Location '%s'\n",
+				hrdata->location);
+			return NULL;
+		}
 		location = strdup(hrdata->location);
 	}
 	carglog(carg, L_DEBUG, "http follow_redirect: resolved next URL '%s'\n", location);
