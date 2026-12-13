@@ -7,6 +7,9 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#if defined(__APPLE__) || defined(__linux__)
+#include <sys/mman.h>
+#endif
 #include <utime.h>
 #include <time.h>
 #include "common/http.h"
@@ -3680,6 +3683,165 @@ void api_test_parser_tftp_and_gearmand()
     free(ac->aggregate_ctx);
     ac->aggregate_ctx = saved_ctx;
     free(carg);
+}
+
+void api_test_parser_gearmand_bounds()
+{
+    context_arg *carg;
+    char *wire;
+    static const char gearmand_trailing_garbage[] = "foo\t1\t2\t3\nZZZZ\n.\n";
+    static const char gearmand_no_terminator[] = "foo\t1\t2\t3\nZZZZ\n";
+    static const char gearmand_short_row[] = "fnA\t1\n.\n";
+    static const char gearmand_one_char_fn[] = "x\t4\t5\t6\n.\n";
+    static const char gearmand_terminator_only[] = ".\n";
+    static const char gearmand_two_fn[] = "fnA\t1\t2\t3\nfnB\t4\t5\t6\n.\n";
+
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 17, (int)sizeof(gearmand_trailing_garbage) - 1);
+
+    carg = calloc(1, sizeof(*carg));
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, carg);
+    wire = malloc(17);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, wire);
+    memcpy(wire, gearmand_trailing_garbage, 17);
+    gearmand_handler(wire, 17, carg);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, carg->parser_status);
+    metric_test_run(CMP_EQUAL, "gearmand_server_jobs", "gearmand_server_jobs", 1);
+    metric_test_run(CMP_EQUAL, "gearmand_server_running", "gearmand_server_running", 2);
+    metric_test_run(CMP_EQUAL, "gearmand_server_available_workers", "gearmand_server_available_workers", 3);
+    metric_test_run(CMP_EQUAL, "gearmand_jobs{function=\"foo\"}", "gearmand_jobs", 1);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, gearmand_validator(carg, wire, 17));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, gearmand_validator(carg, NULL, 17));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, gearmand_validator(carg, wire, 2));
+    free(wire);
+    carg_free(carg);
+
+    carg = calloc(1, sizeof(*carg));
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, carg);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+        gearmand_validator(carg, (char *)gearmand_no_terminator, sizeof(gearmand_no_terminator) - 1));
+    free(carg);
+
+    carg = calloc(1, sizeof(*carg));
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, carg);
+    gearmand_handler((char *)gearmand_short_row, sizeof(gearmand_short_row) - 1, carg);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, carg->parser_status);
+    metric_test_run(CMP_EQUAL, "gearmand_jobs{function=\"fnA\"}", "gearmand_jobs", 1);
+    metric_test_run(CMP_EQUAL, "gearmand_running{function=\"fnA\"}", "gearmand_running", 0);
+    metric_test_run(CMP_EQUAL, "gearmand_available_workers{function=\"fnA\"}", "gearmand_available_workers", 0);
+    carg_free(carg);
+
+    carg = calloc(1, sizeof(*carg));
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, carg);
+    gearmand_handler((char *)gearmand_one_char_fn, sizeof(gearmand_one_char_fn) - 1, carg);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, carg->parser_status);
+    metric_test_run(CMP_EQUAL, "gearmand_jobs{function=\"x\"}", "gearmand_jobs", 4);
+    metric_test_run(CMP_EQUAL, "gearmand_server_jobs", "gearmand_server_jobs", 4);
+    metric_test_run(CMP_EQUAL, "gearmand_server_running", "gearmand_server_running", 5);
+    metric_test_run(CMP_EQUAL, "gearmand_server_available_workers", "gearmand_server_available_workers", 6);
+    carg_free(carg);
+
+    carg = calloc(1, sizeof(*carg));
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, carg);
+    gearmand_handler((char *)gearmand_terminator_only, sizeof(gearmand_terminator_only) - 1, carg);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, carg->parser_status);
+    metric_test_run(CMP_EQUAL, "gearmand_server_jobs", "gearmand_server_jobs", 0);
+    metric_test_run(CMP_EQUAL, "gearmand_server_running", "gearmand_server_running", 0);
+    metric_test_run(CMP_EQUAL, "gearmand_server_available_workers", "gearmand_server_available_workers", 0);
+    gearmand_handler((char *)gearmand_terminator_only, 0, carg);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, carg->parser_status);
+    carg_free(carg);
+
+    carg = calloc(1, sizeof(*carg));
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, carg);
+    gearmand_handler((char *)gearmand_two_fn, sizeof(gearmand_two_fn) - 1, carg);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, carg->parser_status);
+    metric_test_run(CMP_EQUAL, "gearmand_jobs{function=\"fnA\"}", "gearmand_jobs", 1);
+    metric_test_run(CMP_EQUAL, "gearmand_jobs{function=\"fnB\"}", "gearmand_jobs", 4);
+    metric_test_run(CMP_EQUAL, "gearmand_server_jobs", "gearmand_server_jobs", 5);
+    metric_test_run(CMP_EQUAL, "gearmand_server_running", "gearmand_server_running", 7);
+    metric_test_run(CMP_EQUAL, "gearmand_server_available_workers", "gearmand_server_available_workers", 9);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+        gearmand_validator(carg, (char *)gearmand_two_fn, sizeof(gearmand_two_fn) - 1));
+    carg_free(carg);
+
+    {
+        static const char gearmand_eof_partial_name[] = "foo\t1\t2\t3\nABCD";
+        size_t len = sizeof(gearmand_eof_partial_name) - 1;
+
+        carg = calloc(1, sizeof(*carg));
+        assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, carg);
+        wire = malloc(len);
+        assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, wire);
+        memcpy(wire, gearmand_eof_partial_name, len);
+        gearmand_handler(wire, len, carg);
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, carg->parser_status);
+        metric_test_run(CMP_EQUAL, "gearmand_jobs{function=\"foo\"}", "gearmand_jobs", 1);
+        metric_test_run(CMP_EQUAL, "gearmand_server_jobs", "gearmand_server_jobs", 1);
+        free(wire);
+        carg_free(carg);
+    }
+
+    {
+        static const char gearmand_post_dot_junk[] = "foo\t1\t2\t3\n.\nZZZZ";
+        size_t len = sizeof(gearmand_post_dot_junk) - 1;
+
+        carg = calloc(1, sizeof(*carg));
+        assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, carg);
+        wire = malloc(len);
+        assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, wire);
+        memcpy(wire, gearmand_post_dot_junk, len);
+        gearmand_handler(wire, len, carg);
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, carg->parser_status);
+        metric_test_run(CMP_EQUAL, "gearmand_jobs{function=\"foo\"}", "gearmand_jobs", 1);
+        metric_test_run(CMP_EQUAL, "gearmand_server_jobs", "gearmand_server_jobs", 1);
+        free(wire);
+        carg_free(carg);
+    }
+
+    {
+        static const char gearmand_tail_only[] = "WWWWXXXXYYYYZZZZ";
+        size_t len = sizeof(gearmand_tail_only) - 1;
+
+        carg = calloc(1, sizeof(*carg));
+        assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, carg);
+        wire = malloc(len);
+        assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, wire);
+        memcpy(wire, gearmand_tail_only, len);
+        gearmand_handler(wire, len, carg);
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, carg->parser_status);
+        free(wire);
+        carg_free(carg);
+    }
+
+#if defined(__APPLE__) || defined(__linux__)
+    {
+        static const char gearmand_guard_payload[] = "foo\t1\t2\t3\nZZZZ\n.\n";
+        long psz = sysconf(_SC_PAGESIZE);
+        size_t len = sizeof(gearmand_guard_payload) - 1;
+        void *map;
+        char *payload;
+
+        if (psz > 0 && (size_t)psz >= len)
+        {
+            map = mmap(NULL, (size_t)psz * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+            if (map != MAP_FAILED)
+            {
+                payload = (char *)map + (size_t)psz - len;
+                memcpy(payload, gearmand_guard_payload, len);
+                if (mprotect((char *)map + psz, (size_t)psz, PROT_NONE) == 0)
+                {
+                    carg = calloc(1, sizeof(*carg));
+                    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, carg);
+                    gearmand_handler(payload, len, carg);
+                    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, carg->parser_status);
+                    metric_test_run(CMP_EQUAL, "gearmand_server_jobs", "gearmand_server_jobs", 1);
+                    carg_free(carg);
+                }
+                munmap(map, (size_t)psz * 2);
+            }
+        }
+    }
+#endif
 }
 
 void api_test_parser_riak_and_json()

@@ -25,27 +25,39 @@ void gearmand_handler(char *metrics, size_t size, context_arg *carg)
 	int64_t ctx_running = 0;
 	int64_t ctx_available_workers = 0;
 
-	size_t name_size;
-
-	for (i=0; i<size; )
+	for (i = 0; i < (int64_t)size; )
 	{
+		size_t remain = size - (size_t)i;
 		uint64_t cursor = 0;
-		int to = strcspn(metrics+i, "\t");
-		name_size = GEARMAND_NAME_SIZE > to+1 ? to+1 : GEARMAND_NAME_SIZE;
-		strlcpy(cdc, metrics+i, name_size);
-		if ((to == 1) || (*cdc == '.' && to == 2))
+		size_t to;
+		size_t copy_len;
+
+		if (remain == 0)
 			break;
 
+		to = 0;
+		while (to < remain && metrics[i + to] != '\t' && metrics[i + to] != '\n')
+			++to;
 
-		ctx_total = int_get_next(metrics+i, size, '\t', &cursor);
+		copy_len = to;
+		if (copy_len > remain)
+			copy_len = remain;
+		if (copy_len > GEARMAND_NAME_SIZE - 1)
+			copy_len = GEARMAND_NAME_SIZE - 1;
+		memcpy(cdc, metrics + i, copy_len);
+		cdc[copy_len] = '\0';
+		if (cdc[0] == '.' && (to == 1 || (to == 2 && cdc[1] == '\r')))
+			break;
+
+		ctx_total = int_get_next(metrics + i, remain, '\t', &cursor);
 		gearmand_metric_set(carg, "gearmand_jobs");
 		metric_add_labels("gearmand_jobs", &ctx_total, DATATYPE_INT, carg, "function", cdc);
 
-		ctx_running = int_get_next(metrics+i, size, '\t', &cursor);
+		ctx_running = int_get_next(metrics + i, remain, '\t', &cursor);
 		gearmand_metric_set(carg, "gearmand_running");
 		metric_add_labels("gearmand_running", &ctx_running, DATATYPE_INT, carg, "function", cdc);
 
-		ctx_available_workers = int_get_next(metrics+i, size, '\t', &cursor);
+		ctx_available_workers = int_get_next(metrics + i, remain, '\t', &cursor);
 		gearmand_metric_set(carg, "gearmand_available_workers");
 		metric_add_labels("gearmand_available_workers", &ctx_available_workers, DATATYPE_INT, carg, "function", cdc);
 
@@ -53,7 +65,10 @@ void gearmand_handler(char *metrics, size_t size, context_arg *carg)
 		running += ctx_running;
 		available_workers += ctx_available_workers;
 
-		i += cursor;
+		if (cursor == 0)
+			i += (to > 0) ? (int64_t)(to + 1) : 1;
+		else
+			i += (int64_t)cursor;
 	}
 
 	gearmand_metric_set(carg, "gearmand_server_jobs");
@@ -67,11 +82,19 @@ void gearmand_handler(char *metrics, size_t size, context_arg *carg)
 
 int8_t gearmand_validator(context_arg *carg, char *data, size_t size)
 {
-	char *ret = strstr(data, "\n.\n");
-	if (ret)
-		return 1;
-	else
+	size_t k;
+
+	(void)carg;
+	if (!data || size < 3)
 		return 0;
+
+	for (k = 0; k + 2 < size; ++k)
+	{
+		if (data[k] == '\n' && data[k + 1] == '.' && data[k + 2] == '\n')
+			return 1;
+	}
+
+	return 0;
 }
 
 string* gearmand_mesg(host_aggregator_info *hi, void *arg, void *env, void *proxy_settings)
