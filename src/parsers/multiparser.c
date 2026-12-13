@@ -132,6 +132,16 @@ void do_http_options(char *buf, size_t len, string *response, http_reply_data* h
 	http_entrypoint_finish_empty_body(response);
 }
 
+int http_entrypoint_custom_handler_options(context_arg *carg, http_reply_data *http_data, char *buf, size_t len, string *response)
+{
+	if (!carg || !carg->parser_handler || !http_data || !response)
+		return 0;
+	if (http_data->method != HTTP_METHOD_OPTIONS)
+		return 0;
+	do_http_options(buf, len, response, http_data, carg);
+	return 1;
+}
+
 void do_http_not_allowed(char *buf, size_t len, string *response, http_reply_data* http_data, context_arg *carg)
 {
 	string_cat(response, METHOD_NOT_ALLOWED, strlen(METHOD_NOT_ALLOWED));
@@ -548,22 +558,8 @@ int http_parser(char *buf, size_t len, string *response, context_arg *carg)
 		}
 	}
 
-	int8_t auth = http_check_auth(carg, http_data);
-	if (auth < 1 && http_data->method != HTTP_METHOD_OPTIONS)
+	if (http_auth_deny_response(carg, http_data, response))
 	{
-		char *resp_code = HTTP_FORBIDDEN;
-		if (auth == -1)
-			resp_code = HTTP_UNAUTHORIZED;
-		carglog(carg, L_ERROR, "http auth: %s %s %s%s%s\n",
-			auth == -1 ? "401" : "403",
-			http_method_str(http_data->method),
-			http_data->uri ? http_data->uri : "-",
-			http_data->auth_deny[0] ? " " : "",
-			http_data->auth_deny);
-		string_cat(response, resp_code, strlen(resp_code));
-		if (carg->env)
-			alligator_ht_foreach_arg(carg->env, env_serialize_http_answer, response);
-		http_entrypoint_finish_empty_body(response);
 		http_reply_data_free(http_data);
 		return 1;
 	}

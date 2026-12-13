@@ -1484,8 +1484,12 @@ context_arg* context_arg_json_fill(json_t *root, host_aggregator_info *hi, void 
 		uint64_t buflen = dns_init_strtype(carg->data, buf, rrtype, &transaction_id);
 		carg->rrtype = rrtype;
 		carg->rrclass = 1;
-		carg->packets_id = transaction_id;
-		aconf_mesg_set(carg, buf, buflen);
+		if (buflen <= 0) {
+			free(buf);
+		} else {
+			carg->packets_id = transaction_id;
+			aconf_mesg_set(carg, buf, buflen);
+		}
 	}
 
 	carg->q_request_time = init_percentile_buffer(percentile_init_3n(99, 95, 90), 3);

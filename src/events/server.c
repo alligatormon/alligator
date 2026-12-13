@@ -14,6 +14,7 @@
 #include "common/revocation.h"
 #include "common/http_entrypoint.h"
 #include "common/authorize.h"
+#include "common/auth.h"
 #include "main.h"
 extern aconf *ac;
 
@@ -121,9 +122,34 @@ static int tcp_server_try_dispatch(context_arg *carg)
 	carg->body_read = 1;
 	carg->http_request_size = msg_size;
 	http_entrypoint_negotiate(carg, hrdata);
-	http_reply_data_free(hrdata);
 
 	str = string_init(carg->buffer_response_size ? carg->buffer_response_size : 1024);
+	if (carg->parser_handler && http_auth_deny_response(carg, hrdata, str))
+	{
+		http_reply_data_free(hrdata);
+		if (tcp_server_send_response(carg, str))
+		{
+			carg->http_write_pending = 0;
+			return 0;
+		}
+		http_entrypoint_consume_request(carg);
+		http_entrypoint_reset_request_state(carg);
+		return 1;
+	}
+	if (http_entrypoint_custom_handler_options(carg, hrdata, pastr, msg_size, str))
+	{
+		http_reply_data_free(hrdata);
+		if (tcp_server_send_response(carg, str))
+		{
+			carg->http_write_pending = 0;
+			return 0;
+		}
+		http_entrypoint_consume_request(carg);
+		http_entrypoint_reset_request_state(carg);
+		return 1;
+	}
+	http_reply_data_free(hrdata);
+
 	/* Parse only this request. paslen may include the next pipelined HTTP
 	 * message; feeding it as the body attaches foreign lines to this URI's
 	 * pushgateway grouping labels. */
@@ -164,8 +190,13 @@ static void tcp_server_release_client(context_arg *carg)
 
 	aggregator_events_metric_add(srv_carg, carg, NULL, "tcp", "entrypoint", srv_carg->key);
 
-	if (!carg->body_read && carg->full_body)
-		alligator_multiparser(carg->full_body->s, carg->full_body->l, carg->parser_handler, NULL, carg);
+	if (!carg->body_read && carg->full_body && carg->parser_handler)
+	{
+		if (http_entrypoint_auth_configured(carg))
+			carglog(carg, L_DEBUG, "tcp server: skip raw parser on close (auth configured) key=%s\n", carg->key);
+		else
+			alligator_multiparser(carg->full_body->s, carg->full_body->l, carg->parser_handler, NULL, carg);
+	}
 
 	if (carg->tls)
 		tls_client_cleanup(carg, 0);

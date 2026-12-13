@@ -151,10 +151,13 @@ uint64_t dns_init_type(char *domain, char *buf, uint16_t rrtype, uint16_t *trans
 	question->rclass = DNS_CLASS_IN;
 	query->questions = question;
 
-	uint64_t buflen = dns_pack(query, buf, 1024);
+	int packed = dns_pack(query, buf, 1024);
+
 	free(query->questions);
 	free(query);
-	return buflen;
+	if (packed <= 0)
+		return 0;
+	return (uint64_t)packed;
 }
 
 uint64_t dns_init_strtype(char *domain, char *buf, char *rrtype, uint16_t *transaction_id)
@@ -166,9 +169,9 @@ uint64_t dns_init_strtype(char *domain, char *buf, char *rrtype, uint16_t *trans
 	return dns_init_type(domain, buf, type, transaction_id);
 }
 
-int dns_name_decode_ext(const char* buf, char *msg, char* domain)
+int dns_name_decode_ext(const char* buf, const char *msg, const char *end, char* domain)
 {
-	return dns_name_decode_msg(buf, msg, domain);
+	return dns_name_decode_msg(buf, msg, end, domain);
 }
 
 void dns_parser_push()
@@ -224,6 +227,10 @@ void resolver_query_refresh(context_arg *carg)
 	char *buf = calloc(1, 1024);
 	uint16_t transaction_id;
 	uint64_t buflen = dns_init_type(carg->data, buf, rrtype, &transaction_id);
+	if (buflen <= 0) {
+		free(buf);
+		return;
+	}
 	carg->packets_id = transaction_id;
 
 	/* aconf_mesg_set frees the previous mesg and buffer. */
@@ -721,6 +728,10 @@ context_arg* aggregator_push_addr(context_arg *carg, char *dname, uint16_t rrtyp
 	uint16_t transaction_id;
 	uint64_t buflen = dns_init_type(dname, buf, rrtype, &transaction_id);
 
+	if (buflen <= 0) {
+		free(buf);
+		return NULL;
+	}
 
 	context_arg* new_carg;
 	if (carg->transport == APROTO_RESOLVER)

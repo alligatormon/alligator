@@ -16,39 +16,59 @@ void dns_free(dns_t* dns)
 	dns->addtionals = NULL;
 }
 
-int dns_name_encode(const char* domain, char* buf)
+int dns_name_encode(const char* domain, char* buf, size_t buflen)
 {
 	const char* p = domain;
-	char* plen = buf++;
-	int buflen = 1;
+	char* out = buf;
+	char* plen = NULL;
 	int len = 0;
+	size_t used = 0;
+
+	if (!domain || !buf || buflen < 2)
+		return -1;
+
+	plen = out++;
+	used = 1;
 
 	while (*p != '\0') {
 		if (*p != '.') {
-			++len;
-			*buf = *p;
+			if (len >= 63)
+				return -1;
+			if (used + 1 > buflen)
+				return -1;
+			*out++ = *p;
+			used++;
+			len++;
 		} else {
-			*plen = len;
-			plen = buf;
+			if (len > 63)
+				return -1;
+			*plen = (char)len;
+			if (used + 1 > buflen)
+				return -1;
+			plen = out++;
+			used++;
 			len = 0;
 		}
 		++p;
-		++buf;
-		++buflen;
 	}
-	*plen = len;
-	*buf = '\0';
-	if (len != 0)
-		++buflen;
-	return buflen;
+	if (len > 63)
+		return -1;
+	*plen = (char)len;
+	if (used + 1 > buflen)
+		return -1;
+	*out++ = '\0';
+	used++;
+	return (int)used;
 }
 
-int dns_name_decode(const char* buf, char* domain)
+int dns_name_decode(const char* buf, size_t buflen, char* domain)
 {
-	return dns_name_decode_msg(buf, buf, domain);
+	if (!buf || buflen == 0)
+		return -1;
+	return dns_name_decode_msg(buf, buf, buf + buflen, domain);
 }
 
-int dns_name_decode_msg(const char* buf, const char* msg, char* domain)
+int dns_name_decode_msg(const char* buf, const char* msg, const char* end, char* domain)
 {
 	const char* p = buf;
 	char *out = domain;
@@ -57,22 +77,37 @@ int dns_name_decode_msg(const char* buf, const char* msg, char* domain)
 	int jumped = 0;
 	int steps = 0;
 
-	if (!buf || !domain || out_left == 0)
-		return -1;
+#define DNS_NAME_DECODE_FAIL() do { *out = '\0'; return -1; } while (0)
+
+	if (!buf || !msg || !end || end <= msg || !domain || out_left == 0)
+		DNS_NAME_DECODE_FAIL();
+	if (p < msg || p >= end)
+		DNS_NAME_DECODE_FAIL();
 
 	while (1) {
 		if (++steps > 128)
-			return -1;
+			DNS_NAME_DECODE_FAIL();
+
+		if (p < msg || p >= end)
+			DNS_NAME_DECODE_FAIL();
 
 		if (((uint8_t)*p & 0xc0) == 0xc0) {
-			uint16_t offset = ((uint16_t)((uint8_t)*p & 0x3f) << 8) | (uint8_t)*(p + 1);
-			if (!msg || (!jumped && offset >= (size_t)(buf - msg)))
-				return -1;
+			uint16_t offset;
+
+			if (p + 1 >= end)
+				DNS_NAME_DECODE_FAIL();
+			offset = ((uint16_t)((uint8_t)*p & 0x3f) << 8) | (uint8_t)*(p + 1);
+			if (!jumped && offset >= (size_t)(buf - msg))
+				DNS_NAME_DECODE_FAIL();
+			if ((size_t)(end - msg) <= offset)
+				DNS_NAME_DECODE_FAIL();
 			if (!jumped) {
 				consumed += 2;
 				jumped = 1;
 			}
 			p = msg + offset;
+			if (p < msg || p >= end)
+				DNS_NAME_DECODE_FAIL();
 			continue;
 		}
 
@@ -88,11 +123,14 @@ int dns_name_decode_msg(const char* buf, const char* msg, char* domain)
 		}
 
 		if (len > 63)
-			return -1;
+			DNS_NAME_DECODE_FAIL();
+
+		if (p < msg || (size_t)len > (size_t)(end - p))
+			DNS_NAME_DECODE_FAIL();
 
 		// label bytes + trailing '.' + NUL
 		if (out_left < (size_t)len + 2)
-			return -1;
+			DNS_NAME_DECODE_FAIL();
 
 		while (len-- > 0) {
 			*out++ = *p++;
@@ -109,8 +147,13 @@ int dns_rr_pack(dns_rr_t* rr, char* buf, int len)
 {
 	char* p = buf;
 	char encoded_name[256];
-	int encoded_namelen = dns_name_encode(rr->name, encoded_name);
-	int packetlen = encoded_namelen + 2 + 2 + (rr->data ? (4 + 2 + rr->datalen) : 0);
+	int encoded_namelen = dns_name_encode(rr->name, encoded_name, sizeof(encoded_name));
+	int packetlen;
+
+	if (encoded_namelen < 0)
+		return -1;
+
+	packetlen = encoded_namelen + 2 + 2 + (rr->data ? (4 + 2 + rr->datalen) : 0);
 
 	if (len < packetlen)
 		return -1;
@@ -136,15 +179,15 @@ int dns_rr_pack(dns_rr_t* rr, char* buf, int len)
 int dns_rr_unpack(char* buf, int len, dns_rr_t* rr, int is_question, const char* msg)
 {
 	char* p = buf;
+	const char* end = buf + len;
 	int off = 0;
 	int namelen;
 
 	memset(rr, 0, sizeof(*rr));
-	if (*(uint8_t*)p >= 192) {
-		namelen = dns_name_decode_msg(p, msg, rr->name);
-	} else {
-		namelen = dns_name_decode_msg(p, msg, rr->name);
-	}
+	if (len < 1)
+		return -1;
+
+	namelen = dns_name_decode_msg(p, msg, end, rr->name);
 	if (namelen < 0)
 		return -1;
 	p += namelen;

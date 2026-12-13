@@ -13,15 +13,15 @@ static void test_dns_name_encode_decode(void)
 	char name[DNS_NAME_MAXLEN];
 
 	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 12,
-		dns_name_encode("google.com", wire));
+		dns_name_encode("google.com", wire, sizeof(wire)));
 	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 12,
-		dns_name_decode(wire, name));
+		dns_name_decode(wire, sizeof(wire), name));
 	assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "google.com", name);
 
 	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 6,
-		dns_name_encode("a.co", wire));
+		dns_name_encode("a.co", wire, sizeof(wire)));
 	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 6,
-		dns_name_decode(wire, name));
+		dns_name_decode(wire, sizeof(wire), name));
 	assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "a.co", name);
 }
 
@@ -368,6 +368,43 @@ static void test_dns_handler_parse_response(void)
 	}
 }
 
+static void test_dns_handler_soa_truncated_timers(void)
+{
+	/* SOA RDATA: two compression pointers only (rdlength 4); no timer fields. */
+	unsigned char pkt[] = {
+		0x12, 0x34, 0x81, 0x80, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+		0x07, 'e','x','a','m','p','l','e', 0x03, 'c','o','m', 0x00,
+		0x00, 0x06, 0x00, 0x01,
+		0xc0, 0x0c,
+		0x00, 0x06, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3c, 0x00, 0x04,
+		0xc0, 0x0c, 0xc0, 0x0c
+	};
+	context_arg carg;
+	uint64_t ttl;
+
+	if (!ac->resolver)
+		ac->resolver = alligator_ht_init(NULL);
+
+	memset(&carg, 0, sizeof(carg));
+	carg.ttl = -1;
+	carg.curr_ttl = -1;
+	carg.packets_id = 0x1234;
+	carg.rrtype = "SOA";
+	carg.key = "udp://127.0.0.1:53/example.com:IN:6";
+	strlcpy(carg.host, "127.0.0.1", HOSTHEADER_SIZE);
+
+	ttl = dns_handler((char *)pkt, sizeof(pkt), &carg);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, carg.parsed);
+	/* Truncated SOA is skipped; must not count as a parsed RR. */
+	metric_test_run(CMP_EQUAL,
+		"alligator_dns_rr_count{name=\"example.com\",type=\"SOA\",class=\"IN\"}",
+		"alligator_dns_rr_count", 0);
+	metric_test_run(CMP_EQUAL,
+		"alligator_dns_soa_serial{name=\"example.com\",type=\"SOA\",class=\"IN\"}",
+		"alligator_dns_soa_serial", 0);
+	(void)ttl;
+}
+
 static void test_dns_unpack_invalid(void)
 {
 	char buf[4] = {0};
@@ -377,7 +414,7 @@ static void test_dns_unpack_invalid(void)
 
 	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, -1, dns_unpack(buf, 4, &parsed));
 	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, -1,
-		dns_name_decode_msg((char*)wire, (char*)wire, domain));
+		dns_name_decode_msg((char*)wire, (char*)wire, (char*)wire + sizeof(wire), domain));
 
 	/* 130 one-byte labels: presentation form does not fit DNS_NAME_MAXLEN */
 	unsigned char longname[261];
@@ -388,7 +425,48 @@ static void test_dns_unpack_invalid(void)
 	}
 	longname[260] = 0;
 	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, -1,
-		dns_name_decode((char*)longname, domain));
+		dns_name_decode((char*)longname, sizeof(longname), domain));
+}
+
+static void test_dns_name_encode_bounds(void)
+{
+	char wire[256];
+	char domain[256];
+	int i;
+
+	memset(domain, 'a', sizeof(domain) - 1);
+	domain[255] = 0;
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, -1,
+		dns_name_encode(domain, wire, sizeof(wire)));
+
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 12,
+		dns_name_encode("google.com", wire, sizeof(wire)));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 12,
+		dns_name_decode(wire, sizeof(wire), domain));
+	assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "google.com", domain);
+
+	for (i = 0; i < 63; ++i)
+		domain[i] = 'b';
+	domain[63] = 0;
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 65,
+		dns_name_encode(domain, wire, sizeof(wire)));
+}
+
+static void test_dns_unpack_name_past_datagram(void)
+{
+	unsigned char pkt[48];
+	dns_t parsed;
+
+	memset(&parsed, 0, sizeof(parsed));
+	memset(pkt, 0, sizeof(pkt));
+	pkt[2] = 0x81;
+	pkt[3] = 0x80;
+	pkt[7] = 1;
+	pkt[12] = 63;
+	/* RR name starts at 12; label len 63 needs 64 octets but only 36 remain in pkt. */
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, -1,
+		dns_unpack((char *)pkt, (int)sizeof(pkt), &parsed));
+	dns_free(&parsed);
 }
 
 /* Declared in vrl/type.h; prototype here to avoid pulling the full VRL/uv
@@ -1609,6 +1687,8 @@ restore:
 void test_resolver_dns_pack_unpack(void)
 {
 	test_dns_name_encode_decode();
+	test_dns_name_encode_bounds();
+	test_dns_unpack_name_past_datagram();
 	test_dns_name_decode_compression();
 	test_dns_query_pack_unpack();
 	test_dns_init_type_and_strtype();
@@ -1616,6 +1696,7 @@ void test_resolver_dns_pack_unpack(void)
 	test_resolver_udp_match_pending_txid_and_qname();
 	test_alloc_buffer_ignores_non_carg_handle_data();
 	test_dns_handler_parse_response();
+	test_dns_handler_soa_truncated_timers();
 	test_dns_unpack_invalid();
 	test_vrl_dns_reverse_name();
 	test_resolver_cache_lookup();

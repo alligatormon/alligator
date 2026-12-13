@@ -3,6 +3,8 @@
 #include "events/context_arg.h"
 #include "parsers/http_proto.h"
 void alligator_multiparser(char *buf, size_t slen, void (*handler)(char*, size_t, context_arg*), string *response, context_arg *carg);
+/* Custom parser_handler entrypoints: answer OPTIONS without ingesting the body. */
+int http_entrypoint_custom_handler_options(context_arg *carg, http_reply_data *http_data, char *buf, size_t len, string *response);
 void redis_handler(char *metrics, size_t size, context_arg *carg);
 int8_t redis_validator(context_arg *carg, char *data, size_t size);
 void redis_cluster_handler(char *metrics, size_t size, context_arg *carg);

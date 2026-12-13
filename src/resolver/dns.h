@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 
 #define DNS_PORT        53
@@ -115,9 +116,9 @@ typedef struct dns_s {
 	dns_rr_t*   addtionals;
 } dns_t;
 
-int dns_name_encode(const char* domain, char* buf);
-int dns_name_decode(const char* buf, char* domain);
-int dns_name_decode_msg(const char* buf, const char* msg, char* domain);
+int dns_name_encode(const char* domain, char* buf, size_t buflen);
+int dns_name_decode(const char* buf, size_t buflen, char* domain);
+int dns_name_decode_msg(const char* buf, const char* msg, const char* end, char* domain);
 
 int dns_rr_pack(dns_rr_t* rr, char* buf, int len);
 int dns_rr_unpack(char* buf, int len, dns_rr_t* rr, int is_question, const char* msg);

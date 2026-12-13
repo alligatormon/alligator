@@ -32,6 +32,7 @@ uint64_t dns_handler(char *metrics, size_t size, context_arg *carg)
 	carg->dns_status_reported = 0;
 
 	uint64_t rr_ttl = 3600;
+	const char *dns_end = metrics + size;
 	char *status_name = (carg->data && ((char *)carg->data)[0]) ? (char *)carg->data : carg->host;
 	char *status_type = carg->rrtype ? carg->rrtype : "A";
 
@@ -132,7 +133,7 @@ uint64_t dns_handler(char *metrics, size_t size, context_arg *carg)
 		}
 		else if (rr->rtype == DNS_TYPE_CNAME) {
 			char name[DNS_NAME_MAXLEN];
-			int rsize = dns_name_decode_ext(rr->data, metrics, name);
+			int rsize = dns_name_decode_ext(rr->data, metrics, dns_end, name);
 			if (rsize < 0)
 				continue;
 			carglog(carg, L_TRACE, "\tadd resolved address '%s' with CNAME type to %s->%s\n", carg->key, qname, name);
@@ -142,7 +143,7 @@ uint64_t dns_handler(char *metrics, size_t size, context_arg *carg)
 		}
 		else if (rr->rtype == DNS_TYPE_NS) {
 			char name[DNS_NAME_MAXLEN];
-			int rsize = dns_name_decode_ext(rr->data, metrics, name);
+			int rsize = dns_name_decode_ext(rr->data, metrics, dns_end, name);
 			if (rsize < 0)
 				continue;
 			carglog(carg, L_TRACE, "\tadd resolved address '%s' with NS type to %s->%s\n", carg->key, qname, name);
@@ -152,7 +153,7 @@ uint64_t dns_handler(char *metrics, size_t size, context_arg *carg)
 		}
 		else if (rr->rtype == DNS_TYPE_PTR) {
 			char name[DNS_NAME_MAXLEN];
-			int rsize = dns_name_decode_ext(rr->data, metrics, name);
+			int rsize = dns_name_decode_ext(rr->data, metrics, dns_end, name);
 			if (rsize < 0)
 				continue;
 			carglog(carg, L_TRACE, "\tadd resolved address '%s' with PTR type to %s->%s\n", carg->key, qname, name);
@@ -167,7 +168,7 @@ uint64_t dns_handler(char *metrics, size_t size, context_arg *carg)
 			uint16_t priority_int = ntohs(*(uint16_t*)rr->data);
 			char priority[8];
 			snprintf(priority, sizeof(priority), "%hu", priority_int);
-			int rsize = dns_name_decode_ext(rr->data + 2, metrics, name);
+			int rsize = dns_name_decode_ext(rr->data + 2, metrics, dns_end, name);
 			if (rsize < 0)
 				continue;
 			carglog(carg, L_TRACE, "\tadd resolved address '%s' with MX type to %s->%s, priority %s\n", carg->key, qname, name, priority);
@@ -186,16 +187,20 @@ uint64_t dns_handler(char *metrics, size_t size, context_arg *carg)
 			int64_t expire = 0;
 			int64_t minimum = 0;
 
-			rsize = dns_name_decode_ext((char*)data, metrics, nsname);
+			rsize = dns_name_decode_ext((char*)data, metrics, dns_end, nsname);
 			if (rsize < 0)
 				continue;
 
 			data = data + rsize;
-			rsize = dns_name_decode_ext((char*)data, metrics, mxname);
+			rsize = dns_name_decode_ext((char*)data, metrics, dns_end, mxname);
 			if (rsize < 0)
 				continue;
 
 			data = data + rsize;
+			if ((size_t)(data - (uint8_t *)rr->data) + 20 > (size_t)rr->datalen ||
+			    data + 20 > (uint8_t *)dns_end)
+				continue;
+
 			serial = ((int64_t)data[0] << 24) | ((int64_t)data[1] << 16) | ((int64_t)data[2] << 8) | data[3];
 
 			data = data + 4;
@@ -220,7 +225,7 @@ uint64_t dns_handler(char *metrics, size_t size, context_arg *carg)
 		}
 		else if (rr->rtype == DNS_TYPE_TXT) {
 			char name[DNS_NAME_MAXLEN];
-			int rsize = dns_name_decode_ext(rr->data, metrics, name);
+			int rsize = dns_name_decode_ext(rr->data, metrics, dns_end, name);
 			if (rsize < 0)
 				continue;
 			carglog(carg, L_TRACE, "\tadd resolved address '%s' with TXT type to %s->%s\n", carg->key, qname, name);
@@ -230,7 +235,7 @@ uint64_t dns_handler(char *metrics, size_t size, context_arg *carg)
 		}
 		else if (rr->rtype == DNS_TYPE_SRV) {
 			char name[DNS_NAME_MAXLEN];
-			int rsize = dns_name_decode_ext(rr->data, metrics, name);
+			int rsize = dns_name_decode_ext(rr->data, metrics, dns_end, name);
 			if (rsize < 0)
 				continue;
 			carglog(carg, L_TRACE, "\tadd resolved address '%s' with SRV type to %s->%s\n", carg->key, qname, name);
@@ -280,11 +285,13 @@ uint64_t dns_handler(char *metrics, size_t size, context_arg *carg)
 							d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7],
 							d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15]);
 					} else if (rr2->rtype == DNS_TYPE_MX && rr2->datalen >= 2) {
-						dns_name_decode_ext(rr2->data + 2, metrics, data);
+						if (dns_name_decode_ext(rr2->data + 2, metrics, dns_end, data) < 0)
+							data[0] = 0;
 					} else if (rr2->rtype == DNS_TYPE_CNAME || rr2->rtype == DNS_TYPE_NS ||
 					           rr2->rtype == DNS_TYPE_PTR || rr2->rtype == DNS_TYPE_TXT ||
 					           rr2->rtype == DNS_TYPE_SRV) {
-						dns_name_decode_ext(rr2->data, metrics, data);
+						if (dns_name_decode_ext(rr2->data, metrics, dns_end, data) < 0)
+							data[0] = 0;
 					}
 					string_sprintf(ans, "%s %s %s\n", rrname, type ? type : "?", data);
 				}

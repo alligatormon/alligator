@@ -4558,6 +4558,8 @@ static void run_core_net_suites(void)
     test_protobuf_wire();
     test_http_access_1();
     test_http_access_2();
+    test_http_entrypoint_handler_auth();
+    test_http_entrypoint_handler_options_no_parse();
     test_authorize_secret_and_satisfy();
     test_http_limit();
     test_validator_core();

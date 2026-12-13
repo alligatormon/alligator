@@ -5,7 +5,28 @@
 #include "common/auth.h"
 #include "common/authorize.h"
 #include "common/logs.h"
+#include "common/http_entrypoint.h"
 #include "parsers/http_proto.h"
+
+#define HTTP_FORBIDDEN "HTTP/1.1 403 Access Forbidden\r\nServer: alligator\r\nContent-Type: text/plain\r\nConnection: close\r\n"
+#define HTTP_UNAUTHORIZED "HTTP/1.1 401 Unauthorized\r\nServer: alligator\r\nContent-Type: text/plain\r\nConnection: close\r\n"
+
+static const char *http_auth_method_str(uint8_t method)
+{
+	switch (method) {
+	case HTTP_METHOD_GET: return "GET";
+	case HTTP_METHOD_POST: return "POST";
+	case HTTP_METHOD_PUT: return "PUT";
+	case HTTP_METHOD_DELETE: return "DELETE";
+	case HTTP_METHOD_OPTIONS: return "OPTIONS";
+	case HTTP_METHOD_HEAD: return "HEAD";
+	case HTTP_METHOD_CONNECT: return "CONNECT";
+	case HTTP_METHOD_TRACE: return "TRACE";
+	case HTTP_METHOD_PATCH: return "PATCH";
+	case HTTP_METHOD_RESPONSE: return "RESPONSE";
+	default: return "UNKNOWN";
+	}
+}
 
 int auth_unit_compare(const void* arg, const void* obj)
 {
@@ -225,6 +246,47 @@ int8_t http_check_auth(context_arg *carg, http_reply_data *http_data)
 			auth_deny_copy(http_data->auth_deny, sizeof(http_data->auth_deny), msg);
 	}
 	return rc;
+}
+
+int http_entrypoint_auth_configured(const context_arg *carg)
+{
+	if (!carg)
+		return 0;
+	if (carg->authorize_config_error)
+		return 1;
+	if (carg->auth_basic || carg->auth_bearer || carg->auth_other)
+		return 1;
+	if (carg->authorize_secret && carg->authorize_secret[0] && carg->authorize_period)
+		return 1;
+	return 0;
+}
+
+int http_auth_deny_response(context_arg *carg, http_reply_data *http_data, string *response)
+{
+	int8_t auth;
+	const char *resp_code;
+
+	if (!carg || !http_data || !response)
+		return 0;
+
+	auth = http_check_auth(carg, http_data);
+	if (auth >= 1 || http_data->method == HTTP_METHOD_OPTIONS)
+		return 0;
+
+	resp_code = HTTP_FORBIDDEN;
+	if (auth == -1)
+		resp_code = HTTP_UNAUTHORIZED;
+	carglog(carg, L_ERROR, "http auth: %s %s %s%s%s\n",
+		auth == -1 ? "401" : "403",
+		http_auth_method_str(http_data->method),
+		http_data->uri ? http_data->uri : "-",
+		http_data->auth_deny[0] ? " " : "",
+		http_data->auth_deny);
+	string_cat(response, (char *)resp_code, strlen(resp_code));
+	if (carg->env)
+		alligator_ht_foreach_arg(carg->env, env_serialize_http_answer, response);
+	http_entrypoint_finish_empty_body(response);
+	return 1;
 }
 
 int http_auth_push(alligator_ht *auth_context, char *key) {

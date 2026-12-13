@@ -103,6 +103,86 @@ void test_http_access_1()
 	check_basic(carg);
 }
 
+static void test_http_entrypoint_handler_auth_basic(void)
+{
+	context_arg *carg = calloc(1, sizeof(*carg));
+	http_reply_data *http;
+	string *response;
+	size_t b64sz;
+	int8_t access;
+
+	carg->auth_header = TEST_AUTH_HEADER_1;
+	carg->auth_basic = alligator_ht_init(NULL);
+	http_auth_push(carg->auth_basic,
+		base64_encode(TEST_AUTH_BASIC_HEADER_1_1, strlen(TEST_AUTH_BASIC_HEADER_1_1), &b64sz));
+
+	http = http_proto_get_request_data((char *)"GET /metrics HTTP/1.1\r\n\r\n", 26, carg->auth_header);
+	access = http_check_auth(carg, http);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, TEST_AUTH_BASIC_RES_1_5, access);
+	response = string_init(1024);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+		http_auth_deny_response(carg, http, response));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+		strstr(response->s, "401 Unauthorized") != NULL);
+	http_reply_data_free(http);
+	string_free(response);
+
+	http = http_proto_get_request_data((char *)TEST_AUTH_BASIC_QUERY_1_1,
+		strlen(TEST_AUTH_BASIC_QUERY_1_1), carg->auth_header);
+	access = http_check_auth(carg, http);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, TEST_AUTH_BASIC_RES_1_1, access);
+	response = string_init(1024);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+		http_auth_deny_response(carg, http, response));
+	http_reply_data_free(http);
+	string_free(response);
+
+	http = http_proto_get_request_data((char *)"OPTIONS / HTTP/1.1\r\n\r\n", 22, carg->auth_header);
+	access = http_check_auth(carg, http);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, TEST_AUTH_BASIC_RES_1_5, access);
+	response = string_init(1024);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+		http_auth_deny_response(carg, http, response));
+	http_reply_data_free(http);
+	string_free(response);
+}
+
+void test_http_entrypoint_handler_auth(void)
+{
+	context_arg nocred = {0};
+	http_reply_data *http;
+	string *response;
+
+	nocred.auth_header = TEST_AUTH_HEADER_1;
+	http = http_proto_get_request_data((char *)"GET /metrics HTTP/1.1\r\n\r\n", 26, nocred.auth_header);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, http_check_auth(&nocred, http));
+	response = string_init(1024);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+		http_auth_deny_response(&nocred, http, response));
+	http_reply_data_free(http);
+	string_free(response);
+
+	test_http_entrypoint_handler_auth_basic();
+
+	{
+		context_arg authz = {0};
+		authz.auth_header = TEST_AUTH_HEADER_1;
+		authz.authorize_secret = strdup("unit-test-secret");
+		authz.authorize_period = 60;
+		authz.authorize_validate = AUTHORIZE_VALIDATE_COOKIE;
+		http = http_proto_get_request_data((char *)"GET /metrics HTTP/1.1\r\n\r\n", 26, authz.auth_header);
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, -1, http_check_auth(&authz, http));
+		response = string_init(1024);
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+			http_auth_deny_response(&authz, http, response));
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+			strstr(response->s, "401 Unauthorized") != NULL);
+		http_reply_data_free(http);
+		string_free(response);
+		free(authz.authorize_secret);
+	}
+}
+
 void test_http_access_2()
 {
 	context_arg *carg = calloc(1, sizeof(*carg));
@@ -247,6 +327,45 @@ static void mp_capture_handler(char *metrics, size_t size, context_arg *carg)
     mp_capture_len = n;
     if (carg)
         carg->parser_status = 1;
+}
+
+void test_http_entrypoint_handler_options_no_parse(void)
+{
+    context_arg *carg = calloc(1, sizeof(*carg));
+    size_t b64sz;
+    char *req = "OPTIONS /metrics HTTP/1.1\r\nContent-Length: 7\r\n\r\npayload";
+    size_t reqlen = strlen(req);
+    http_reply_data *http;
+    string *response;
+
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, carg);
+    carg->auth_header = TEST_AUTH_HEADER_1;
+    carg->auth_basic = alligator_ht_init(NULL);
+    http_auth_push(carg->auth_basic,
+        base64_encode(TEST_AUTH_BASIC_HEADER_1_1, strlen(TEST_AUTH_BASIC_HEADER_1_1), &b64sz));
+    carg->parser_handler = mp_capture_handler;
+    mp_capture_ensure(511);
+    mp_capture_reset();
+
+    http = http_proto_get_request_data(req, reqlen, carg->auth_header);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, http);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, TEST_AUTH_BASIC_RES_1_5, http_check_auth(carg, http));
+    response = string_init(1024);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+        http_auth_deny_response(carg, http, response));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+        http_entrypoint_custom_handler_options(carg, http, req, reqlen, response));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, (int)mp_capture_len);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+        strstr(response->s, "Allow: OPTIONS, GET, PUT, POST") != NULL);
+
+    string_free(response);
+    http_reply_data_free(http);
+    alligator_ht_foreach_arg(carg->auth_basic, http_auth_foreach_free, NULL);
+    alligator_ht_done(carg->auth_basic);
+    free(carg->auth_basic);
+    free(carg);
+    mp_capture_done();
 }
 
 void test_multiparser_proxy_paths()

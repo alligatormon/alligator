@@ -83,7 +83,7 @@ void resolver_udp_pending_del(alligator_ht *pending, context_arg *carg);
 context_arg *resolver_udp_match_pending(alligator_ht *pending, const char *buf, size_t nread);
 void resolver_init_client_timer(context_arg *carg, void* timer_callback);
 void dns_record_rule_push(char *dname, uint16_t rtype, void *data, uint64_t datalen, char *IP, uint64_t SIZE, uint64_t ttl);
-int dns_name_decode_ext(const char* buf, char *msg, char* domain);
+int dns_name_decode_ext(const char* buf, const char* msg, const char* end, char* domain);
 void resolver_del(context_arg *carg);
 void resolver_del_json(json_t *resolver);
 void dns_parser_push();
