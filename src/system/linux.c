@@ -14,6 +14,8 @@
 #include <sys/statvfs.h>
 #include <sys/types.h>
 #include <sys/stat.h>
+#include <sys/statfs.h>
+#include <linux/magic.h>
 #include <time.h>
 #include <fcntl.h>
 #include "main.h"
@@ -64,6 +66,9 @@
 #include "system/linux/qdisc.h"
 #include "system/linux/dcb.h"
 #define LINUXFS_LINE_LENGTH 300
+#ifndef FUSE_SUPER_MAGIC
+#define FUSE_SUPER_MAGIC 0x65735546
+#endif
 #define d64 PRId64
 #define LINUX_MEMORY 1
 #define LINUX_CPU 2
@@ -947,14 +952,98 @@ void get_timex_stats(void)
 	metric_add_auto("timex_sync_status", &synced, DATATYPE_UINT, ac->system_carg);
 }
 
+/* mountinfo: mountpoint /proc/uptime and fstype/source fuse.lxcfs or lxcfs. */
+static int mountinfo_line_is_lxcfs_uptime(const char *line)
+{
+	const char *mp;
+	const char *fs;
+
+	if (!line)
+		return 0;
+	mp = strstr(line, " /proc/uptime ");
+	if (!mp)
+		return 0;
+	fs = strstr(mp, " - ");
+	if (!fs)
+		return 0;
+	fs += 3;
+	return strstr(fs, "fuse.lxcfs") || strstr(fs, "lxcfs");
+}
+
+static int mountinfo_has_lxcfs_uptime(const char *path)
+{
+	char buf[4096];
+	FILE *fd;
+
+	fd = fopen(path, "r");
+	if (!fd)
+		return 0;
+	while (fgets(buf, sizeof(buf), fd)) {
+		if (mountinfo_line_is_lxcfs_uptime(buf)) {
+			fclose(fd);
+			return 1;
+		}
+	}
+	fclose(fd);
+	return 0;
+}
+
+/* lxcfs FUSE-mounts /proc/uptime to container age; /proc/1/stat field 22 stays host ticks. */
+static int proc_uptime_is_lxcfs(const char *uptime_path)
+{
+	struct statfs st;
+	char mipath[768];
+
+	if (uptime_path && !statfs(uptime_path, &st) && st.f_type == FUSE_SUPER_MAGIC)
+		return 1;
+	if (!ac || !ac->system_procfs)
+		return 0;
+	snprintf(mipath, sizeof(mipath), "%s/self/mountinfo", ac->system_procfs);
+	if (mountinfo_has_lxcfs_uptime(mipath))
+		return 1;
+	snprintf(mipath, sizeof(mipath), "%s/1/mountinfo", ac->system_procfs);
+	return mountinfo_has_lxcfs_uptime(mipath);
+}
+
 void get_uptime()
 {
-	r_time time1 = setrtime();
+	char path[255];
+	double host_up = 0;
+	double up;
+	uint64_t start_ticks = 0;
+	FILE *fd;
 
-	char firstproc[255];
-	snprintf(firstproc, 255, "%s/1", ac->system_procfs);
-	uint64_t uptime = time1.sec - get_file_atime(firstproc);
-	metric_add_auto("system_uptime_seconds", &uptime, DATATYPE_UINT, ac->system_carg);
+	snprintf(path, sizeof(path), "%s/uptime", ac->system_procfs);
+	fd = fopen(path, "r");
+	if (!fd) {
+		system_scrape_fopen_fail(path, 0);
+		return;
+	}
+	if (fscanf(fd, "%lf", &host_up) != 1 || host_up < 0) {
+		fclose(fd);
+		return;
+	}
+	fclose(fd);
+
+	/* Age of PID 1. Classic LXC/Docker/nspawn: /proc/uptime is the host;
+	 * PID 1 starttime is ticks since that boot, so host_up - start/USER_HZ
+	 * is container age. Bare metal: starttime ~0, keep /proc/uptime.
+	 * lxcfs: detect FUSE/mountinfo and keep /proc/uptime (do not subtract).
+	 * started < host_up is only a clamp against garbage starttime. */
+	up = host_up;
+	if (!proc_uptime_is_lxcfs(path)) {
+		snprintf(path, sizeof(path), "%s/1/stat", ac->system_procfs);
+		if (proc_pid_starttime_ticks(path, &start_ticks)) {
+			double started = (double)start_ticks / (double)linux_user_hz();
+			if (started > 0.0 && started < host_up)
+				up = host_up - started;
+		}
+	}
+
+	{
+		uint64_t uptime = (uint64_t)up;
+		metric_add_auto("system_uptime_seconds", &uptime, DATATYPE_UINT, ac->system_carg);
+	}
 }
 
 void get_mdadm()
@@ -1219,6 +1308,46 @@ static int hwmon_ends_with_input(const char *name)
 	return n >= 6 && !strcmp(name + n - 6, "_input");
 }
 
+/* channel stem of in0_lcrit_alarm / temp1_alarm → channel="in0", kind="lcrit"|"channel". */
+static int hwmon_parse_alarm(const char *name, char *channel, size_t chsz, char *kind, size_t kindsz)
+{
+	size_t n = strlen(name);
+	char buf[64];
+	const char *p;
+	const char *prefixes[] = { "temp", "in", "fan", "power", "curr", NULL };
+	size_t i;
+	size_t chlen;
+
+	if (n < 7 || strcmp(name + n - 6, "_alarm") || n - 6 >= sizeof(buf))
+		return 0;
+	memcpy(buf, name, n - 6);
+	buf[n - 6] = 0;
+	p = buf;
+	for (i = 0; prefixes[i]; i++) {
+		size_t plen = strlen(prefixes[i]);
+		if (!strncmp(p, prefixes[i], plen) && isdigit((unsigned char)p[plen])) {
+			p += plen;
+			while (isdigit((unsigned char)*p))
+				p++;
+			break;
+		}
+	}
+	if (!prefixes[i])
+		return 0;
+	chlen = (size_t)(p - buf);
+	if (!chlen || chlen >= chsz)
+		return 0;
+	memcpy(channel, buf, chlen);
+	channel[chlen] = 0;
+	if (*p == '_' && p[1])
+		strlcpy(kind, p + 1, kindsz);
+	else if (!*p)
+		strlcpy(kind, "channel", kindsz);
+	else
+		return 0;
+	return 1;
+}
+
 /* Read hwmon <prefix>_input with optional <prefix>_label. Returns 1 on success. */
 static int hwmon_read_labeled_input(const char *monname, const char *entry_name,
 	char *component, size_t component_sz, int64_t *raw)
@@ -1243,14 +1372,309 @@ static int hwmon_read_labeled_input(const char *monname, const char *entry_name,
 	return err == 0;
 }
 
+static int read_dt_str(const char *path, char *out, size_t outsz)
+{
+	FILE *fd = fopen(path, "r");
+	size_t n;
+	size_t i;
+
+	if (!fd)
+		return 0;
+	n = fread(out, 1, outsz > 0 ? outsz - 1 : 0, fd);
+	fclose(fd);
+	if (!n)
+		return 0;
+	out[n] = 0;
+	for (i = 0; i < n; i++) {
+		if (out[i] == '\n' || out[i] == '\r')
+			out[i] = 0;
+	}
+	return out[0] != 0;
+}
+
+static int read_u64_auto(const char *path, uint64_t *out)
+{
+	char buf[64];
+	char *s;
+	char *end = NULL;
+	unsigned long long v;
+
+	if (!getkvfile_str((char *)path, buf, sizeof(buf)))
+		return 0;
+	s = buf;
+	if (!strncmp(s, "throttled=", 10))
+		s += 10;
+	v = strtoull(s, &end, 0);
+	if (end == s)
+		return 0;
+	*out = (uint64_t)v;
+	return 1;
+}
+
+static void raspberrypi_emit_throttled(uint64_t bits)
+{
+	static const struct {
+		uint64_t mask;
+		const char *reason;
+	} reasons[] = {
+		{ 1ull << 0, "under_voltage" },
+		{ 1ull << 1, "freq_capped" },
+		{ 1ull << 2, "throttled" },
+		{ 1ull << 3, "soft_temp" },
+	};
+	size_t i;
+
+	metric_add_auto("raspberrypi_throttled", &bits, DATATYPE_UINT, ac->system_carg);
+	for (i = 0; i < sizeof(reasons) / sizeof(reasons[0]); i++) {
+		uint64_t now = (bits & reasons[i].mask) ? 1 : 0;
+		uint64_t occurred = (bits & (reasons[i].mask << 16)) ? 1 : 0;
+		metric_add_labels("raspberrypi_throttled_now", &now, DATATYPE_UINT, ac->system_carg,
+			"reason", (char *)reasons[i].reason);
+		metric_add_labels("raspberrypi_throttled_occurred", &occurred, DATATYPE_UINT, ac->system_carg,
+			"reason", (char *)reasons[i].reason);
+	}
+}
+
+static int raspberrypi_throttled_try_path(const char *path)
+{
+	uint64_t bits;
+
+	if (!read_u64_auto(path, &bits))
+		return 0;
+	raspberrypi_emit_throttled(bits);
+	return 1;
+}
+
+static int raspberrypi_throttled_from_vcgencmd(void)
+{
+	const char *bins[] = { "/usr/bin/vcgencmd", "/opt/vc/bin/vcgencmd", NULL };
+	size_t i;
+	char cmd[128];
+	char buf[128];
+	FILE *p;
+	char *s;
+	char *end = NULL;
+	unsigned long long v;
+
+	for (i = 0; bins[i]; i++) {
+		if (access(bins[i], X_OK) != 0)
+			continue;
+		snprintf(cmd, sizeof(cmd), "%s get_throttled", bins[i]);
+		p = popen(cmd, "r");
+		if (!p)
+			continue;
+		if (!fgets(buf, sizeof(buf), p)) {
+			pclose(p);
+			continue;
+		}
+		pclose(p);
+		s = buf;
+		if (!strncmp(s, "throttled=", 10))
+			s += 10;
+		v = strtoull(s, &end, 0);
+		if (end == s)
+			continue;
+		raspberrypi_emit_throttled((uint64_t)v);
+		return 1;
+	}
+	return 0;
+}
+
+static void get_raspberrypi_throttled(void)
+{
+	char plat[512];
+	char path[1024];
+	DIR *dp;
+	struct dirent *ent;
+
+	snprintf(plat, sizeof(plat), "%s/devices/platform", ac->system_sysfs);
+	snprintf(path, sizeof(path), "%s/soc/firmware/get_throttled", plat);
+	if (raspberrypi_throttled_try_path(path))
+		return;
+	snprintf(path, sizeof(path), "%s/soc/soc:firmware/get_throttled", plat);
+	if (raspberrypi_throttled_try_path(path))
+		return;
+
+	dp = opendir(plat);
+	if (dp) {
+		while ((ent = readdir(dp))) {
+			DIR *sub;
+			struct dirent *ch;
+			char subdir[1024];
+
+			if (ent->d_name[0] == '.' || !strstr(ent->d_name, "soc"))
+				continue;
+			snprintf(path, sizeof(path), "%s/%s/get_throttled", plat, ent->d_name);
+			if (raspberrypi_throttled_try_path(path)) {
+				closedir(dp);
+				return;
+			}
+			snprintf(subdir, sizeof(subdir), "%s/%s", plat, ent->d_name);
+			sub = opendir(subdir);
+			if (!sub)
+				continue;
+			while ((ch = readdir(sub))) {
+				if (ch->d_name[0] == '.' || !strstr(ch->d_name, "firmware"))
+					continue;
+				snprintf(path, sizeof(path), "%s/%s/get_throttled", subdir, ch->d_name);
+				if (raspberrypi_throttled_try_path(path)) {
+					closedir(sub);
+					closedir(dp);
+					return;
+				}
+			}
+			closedir(sub);
+		}
+		closedir(dp);
+	}
+	raspberrypi_throttled_from_vcgencmd();
+}
+
+static int dmi_has_identity(void)
+{
+	char path[768];
+	char buf[256];
+	char *t;
+
+	snprintf(path, sizeof(path), "%s/class/dmi/id/product_name", ac->system_sysfs);
+	if (getkvfile_str(path, buf, sizeof(buf))) {
+		t = trim_whitespaces(buf);
+		if (t && *t)
+			return 1;
+	}
+	snprintf(path, sizeof(path), "%s/class/dmi/id/product_serial", ac->system_sysfs);
+	if (getkvfile_str(path, buf, sizeof(buf))) {
+		t = trim_whitespaces(buf);
+		if (t && *t)
+			return 1;
+	}
+	return 0;
+}
+
+void get_device_tree_info(void)
+{
+	char path[768];
+	char model[256] = "";
+	char serial[256] = "";
+	uint64_t okval = 1;
+
+	if (dmi_has_identity())
+		return;
+
+	snprintf(path, sizeof(path), "%s/device-tree/model", ac->system_procfs);
+	if (!read_dt_str(path, model, sizeof(model))) {
+		snprintf(path, sizeof(path), "%s/firmware/devicetree/base/model", ac->system_sysfs);
+		read_dt_str(path, model, sizeof(model));
+	}
+	snprintf(path, sizeof(path), "%s/device-tree/serial-number", ac->system_procfs);
+	if (!read_dt_str(path, serial, sizeof(serial))) {
+		snprintf(path, sizeof(path), "%s/firmware/devicetree/base/serial-number", ac->system_sysfs);
+		read_dt_str(path, serial, sizeof(serial));
+	}
+	if (model[0])
+		metric_add_labels("system_product_name", &okval, DATATYPE_UINT, ac->system_carg, "name", model);
+	if (serial[0])
+		metric_add_labels("system_serial", &okval, DATATYPE_UINT, ac->system_carg, "serial", serial);
+}
+
+static void get_thermal_class(void)
+{
+	char root[255];
+	DIR *dp;
+	struct dirent *ent;
+
+	snprintf(root, sizeof(root), "%s/class/thermal", ac->system_sysfs);
+	dp = opendir(root);
+	if (!dp)
+		return;
+
+	while ((ent = readdir(dp))) {
+		char zdir[768];
+		char fpath[900];
+		char type[128];
+
+		if (!strncmp(ent->d_name, "thermal_zone", 12)) {
+			DIR *zd;
+			struct dirent *sf;
+			uint8_t err = 0;
+			int64_t millideg;
+
+			snprintf(zdir, sizeof(zdir), "%s/%s", root, ent->d_name);
+			snprintf(fpath, sizeof(fpath), "%s/type", zdir);
+			if (getkvfile_str(fpath, type, sizeof(type)) <= 0)
+				strlcpy(type, ent->d_name, sizeof(type));
+			snprintf(fpath, sizeof(fpath), "%s/temp", zdir);
+			millideg = getkvfile_ext(fpath, &err);
+			if (!err) {
+				int64_t temp_c = millideg / 1000;
+				metric_add_labels2("thermal_zone_celsius", &temp_c, DATATYPE_INT, ac->system_carg,
+					"zone", type, "device", ent->d_name);
+			}
+			zd = opendir(zdir);
+			if (!zd)
+				continue;
+			while ((sf = readdir(zd))) {
+				char *suffix;
+				char point[16];
+				char ttype[64];
+				size_t plen;
+				int64_t trip;
+				uint8_t terr = 0;
+
+				if (strncmp(sf->d_name, "trip_point_", 11))
+					continue;
+				suffix = strstr(sf->d_name + 11, "_temp");
+				if (!suffix || strcmp(suffix, "_temp"))
+					continue;
+				plen = (size_t)(suffix - (sf->d_name + 11));
+				if (!plen || plen >= sizeof(point))
+					continue;
+				memcpy(point, sf->d_name + 11, plen);
+				point[plen] = 0;
+				snprintf(fpath, sizeof(fpath), "%s/%s", zdir, sf->d_name);
+				trip = getkvfile_ext(fpath, &terr);
+				if (terr)
+					continue;
+				snprintf(fpath, sizeof(fpath), "%s/trip_point_%s_type", zdir, point);
+				if (getkvfile_str(fpath, ttype, sizeof(ttype)) <= 0)
+					strlcpy(ttype, "unknown", sizeof(ttype));
+				{
+					int64_t trip_c = trip / 1000;
+					metric_add_labels3("thermal_trip_celsius", &trip_c, DATATYPE_INT, ac->system_carg,
+						"zone", type, "type", ttype, "point", point);
+				}
+			}
+			closedir(zd);
+		} else if (!strncmp(ent->d_name, "cooling_device", 14)) {
+			int64_t cur;
+			int64_t maxs;
+			uint8_t err = 0;
+
+			snprintf(zdir, sizeof(zdir), "%s/%s", root, ent->d_name);
+			snprintf(fpath, sizeof(fpath), "%s/type", zdir);
+			if (getkvfile_str(fpath, type, sizeof(type)) <= 0)
+				strlcpy(type, ent->d_name, sizeof(type));
+			snprintf(fpath, sizeof(fpath), "%s/cur_state", zdir);
+			cur = getkvfile_ext(fpath, &err);
+			if (!err)
+				metric_add_labels2("cooling_device_state", &cur, DATATYPE_INT, ac->system_carg,
+					"device", ent->d_name, "type", type);
+			err = 0;
+			snprintf(fpath, sizeof(fpath), "%s/max_state", zdir);
+			maxs = getkvfile_ext(fpath, &err);
+			if (!err)
+				metric_add_labels2("cooling_device_max", &maxs, DATATYPE_INT, ac->system_carg,
+					"device", ent->d_name, "type", type);
+		}
+	}
+	closedir(dp);
+}
+
 void get_thermal()
 {
 	char fname[1024];
 	char monname[512];
-	char devname[255];
-	char *tmp;
 	char name[255];
-	int64_t temp;
 	struct dirent *entry;
 	DIR *dp;
 
@@ -1258,7 +1682,7 @@ void get_thermal()
 	snprintf(hwmonpath, 255, "%s/class/hwmon/", ac->system_sysfs);
 	dp = opendir(hwmonpath);
 	if (!dp)
-		return;
+		goto thermal_class;
 
 	while((entry = readdir(dp)))
 	{
@@ -1273,7 +1697,6 @@ void get_thermal()
 		if (!mondp)
 			continue;
 
-		// get device name
 		snprintf(fname, 1023, "%s/name", monname);
 		FILE *fd = fopen(fname, "r");
 		if(!fd)
@@ -1287,7 +1710,7 @@ void get_thermal()
 			fclose(fd);
 			continue;
 		}
-		name[strlen(name)-1] = 0;
+		name[strcspn(name, "\r\n")] = 0;
 		fclose(fd);
 
 
@@ -1296,29 +1719,14 @@ void get_thermal()
 			if ( monentry->d_name[0] == '.' )
 				continue;
 
-			if ((tmp = strstr(monentry->d_name, "_label")) && !strncmp(monentry->d_name, "temp", 4))
+			if (!strncmp(monentry->d_name, "temp", 4) && hwmon_ends_with_input(monentry->d_name))
 			{
-				uint8_t err = 0;
-				// get component name
-				snprintf(fname, 1023, "%s/%s", monname, monentry->d_name);
-				FILE *fd = fopen(fname, "r");
-				if(!fd)
+				char component[255];
+				int64_t millideg;
+				if (!hwmon_read_labeled_input(monname, monentry->d_name, component, sizeof(component), &millideg))
 					continue;
-				if(!fgets(devname, 255, fd))
-				{
-					fclose(fd);
-					continue;
-				}
-				devname[strlen(devname)-1] = 0;
-				fclose(fd);
-
-				strlcpy(fname+strlen(monname)+(tmp-monentry->d_name)+1, "_input", 7);
-				temp = getkvfile_ext(fname, &err);
-				if (err)
-					continue;
-				/* hwmon temp_input is millidegrees Celsius */
-				int64_t temp_c = temp / 1000;
-				metric_add_labels3("core_temperature_celsius", &temp_c, DATATYPE_INT, ac->system_carg, "name", name, "component", devname, "hwmon", entry->d_name);
+				int64_t temp_c = millideg / 1000;
+				metric_add_labels3("core_temperature_celsius", &temp_c, DATATYPE_INT, ac->system_carg, "name", name, "component", component, "hwmon", entry->d_name);
 			}
 			else if (!strncmp(monentry->d_name, "power", 5) && hwmon_ends_with_input(monentry->d_name))
 			{
@@ -1343,9 +1751,41 @@ void get_thermal()
 				int64_t mv;
 				if (!hwmon_read_labeled_input(monname, monentry->d_name, component, sizeof(component), &mv))
 					continue;
-				/* hwmon in*_input is millivolts */
 				double volts = (double)mv / 1000.0;
 				metric_add_labels3("hwmon_voltage_volt", &volts, DATATYPE_DOUBLE, ac->system_carg, "name", name, "component", component, "hwmon", entry->d_name);
+			}
+			else if (!strncmp(monentry->d_name, "pwm", 3) && isdigit((unsigned char)monentry->d_name[3]) && !strchr(monentry->d_name + 3, '_'))
+			{
+				char fpath[1024];
+				uint8_t err = 0;
+				int64_t pwm;
+				snprintf(fpath, sizeof(fpath), "%s/%s", monname, monentry->d_name);
+				pwm = getkvfile_ext(fpath, &err);
+				if (!err)
+					metric_add_labels3("hwmon_pwm", &pwm, DATATYPE_INT, ac->system_carg,
+						"name", name, "component", monentry->d_name, "hwmon", entry->d_name);
+			}
+			else
+			{
+				char channel[64];
+				char kind[64];
+				char component[255];
+				char labelpath[1024];
+				char fpath[1024];
+				uint8_t err = 0;
+				int64_t alarm;
+
+				if (!hwmon_parse_alarm(monentry->d_name, channel, sizeof(channel), kind, sizeof(kind)))
+					continue;
+				snprintf(labelpath, sizeof(labelpath), "%s/%s_label", monname, channel);
+				if (getkvfile_str(labelpath, component, sizeof(component)) <= 0)
+					strlcpy(component, channel, sizeof(component));
+				snprintf(fpath, sizeof(fpath), "%s/%s", monname, monentry->d_name);
+				alarm = getkvfile_ext(fpath, &err);
+				if (err)
+					continue;
+				metric_add_labels4("hwmon_alarm", &alarm, DATATYPE_INT, ac->system_carg,
+					"name", name, "component", component, "hwmon", entry->d_name, "alarm", kind);
 			}
 		}
 
@@ -1353,6 +1793,10 @@ void get_thermal()
 	}
 
 	closedir(dp);
+
+thermal_class:
+	get_thermal_class();
+	get_raspberrypi_throttled();
 }
 
 void get_linux_cpufreq(void)
@@ -1389,14 +1833,20 @@ void get_linux_cpufreq(void)
 				"cpu", cpu, "type", freqs[i].type);
 		}
 		snprintf(fpath, sizeof(fpath), "%s/%s/thermal_throttle/core_throttle_count", cpudir, ent->d_name);
-		int64_t count = getkvfile(fpath);
-		if (count >= 0)
-			metric_add_labels("cpu_throttle_count", &count, DATATYPE_INT, ac->system_carg, "cpu", cpu);
+		{
+			uint8_t err = 0;
+			int64_t count = getkvfile_ext(fpath, &err);
+			if (!err)
+				metric_add_labels("cpu_throttle_count", &count, DATATYPE_INT, ac->system_carg, "cpu", cpu);
+		}
 		snprintf(fpath, sizeof(fpath), "%s/%s/thermal_throttle/core_throttle_total_time_ms", cpudir, ent->d_name);
-		int64_t ms = getkvfile(fpath);
-		if (ms >= 0) {
-			double sec = (double)ms / 1000.0;
-			metric_add_labels("cpu_throttle_seconds_total", &sec, DATATYPE_DOUBLE, ac->system_carg, "cpu", cpu);
+		{
+			uint8_t err = 0;
+			int64_t ms = getkvfile_ext(fpath, &err);
+			if (!err) {
+				double sec = (double)ms / 1000.0;
+				metric_add_labels("cpu_throttle_seconds_total", &sec, DATATYPE_DOUBLE, ac->system_carg, "cpu", cpu);
+			}
 		}
 	}
 	closedir(dp);
@@ -2600,6 +3050,7 @@ void get_system_metrics()
 		}
 		else
 			throttle_stat();
+		get_device_tree_info();
 		get_linux_cpufreq();
 		get_linux_cpuidle();
 	}

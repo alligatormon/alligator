@@ -2,6 +2,18 @@ Changelog
 
 ## 3.1.0
 
+- **system / thermal:** `core_temperature_celsius` is emitted for unlabeled `temp*_input` (Raspberry Pi `cpu_thermal` / `rp1_adc` have no `temp*_label`). Also `hwmon_alarm` (`in0_lcrit_alarm`, …), `hwmon_pwm`, `/sys/class/thermal` zones/trips/cooling devices, and Raspberry Pi firmware `get_throttled` (`raspberrypi_throttled*`, with `vcgencmd` fallback).
+
+- **system / device-tree:** `system_product_name` / `system_serial` from `/proc/device-tree` is a DMI/SMBIOS fallback (skipped when `/sys/class/dmi/id/product_name` or `product_serial` is non-empty). Not part of `get_thermal()`; still runs when DMI files are absent (Raspberry Pi), including in containers.
+
+- **system / uptime:** `system_uptime_seconds` is still the age of PID 1 (the old LXC method), but from `/proc/1/stat` `starttime` ticks / USER_HZ subtracted from `/proc/uptime` instead of `stat(/proc/1)` atime. Classic LXC / Docker / nspawn expose host `/proc/uptime`; the difference is container age. Bare metal PID 1 starts near boot so the value matches kernel uptime. Detect lxcfs via FUSE on `/proc/uptime` (`statfs` `FUSE_SUPER_MAGIC`) or `/proc/self/mountinfo` (then `/proc/1/mountinfo`) for a `/proc/uptime` mount of `fuse.lxcfs`/`lxcfs`, and keep `/proc/uptime` as-is (lxcfs does not virtualize PID 1 starttime). Do not use `/proc/1` atime: procfs is often `noatime` so atime is epoch and uptime became wall clock.
+
+- **system / os-release:** match `NAME=` / `VERSION=` / `PRETTY_NAME=` exactly (do not treat `VERSION_ID` as `VERSION`); uninitialized `version` on rolling images such as Arch Linux ARM is gone; fall back to `VERSION_ID` then `BUILD_ID`.
+
+- **system / cpufreq:** skip `cpu_throttle_*` when `thermal_throttle/` is absent (ARM) instead of emitting zeros from `getkvfile` on ENOENT.
+
+- **nvme:** Identify WCTEMP/CCTEMP are Kelvin; `nvme_temperature_threshold_celsius` now subtracts 273 like the live SMART temperature.
+
 - **gearmand:** status parser bounds tab/numeric field reads to the remaining TCP payload so a trailing non-numeric line after function rows cannot scan past the buffer end.
 
 - **security / url schemes:** remote config sources no longer accept `exec://` by default. New global `url_scheme_allow` lists schemes permitted for the HTTP API, etcd/consul configuration and discovery, and Kubernetes annotation scrape URLs (local file/env config is unchanged). Default is every built-in scheme except `exec`, `file`, `unix`, and `unixgram`. URLs such as `http://unix:/…` (and the same `tcp`/`tls`/`udp`/`dtls`/`fastcgi`/`https` forms) require an explicit `unix` entry on the allowlist; `scheme://unixgram:` requires `unixgram`. Absolute HTTP `Location` redirects must be `http://` or `https://` and cannot use `://unix:` / `://unixgram:` transports. Kubernetes annotation `alligator/<port>-proto: exec` is rejected; scrape `proto`/`path` cannot retarget another host and operator handlers that inject API tokens are blocked on pod scrapes. **exec** stdin/env values are single-quoted for `/bin/sh -s` with POSIX `'` escaping. Helm chart `config.entrypoint.api` defaults to **off**.

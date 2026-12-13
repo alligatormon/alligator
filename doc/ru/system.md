@@ -112,11 +112,12 @@ zram_bytes{stat="compr_data_size"}
 - `cpu_frequency_hertz{cpu,type}` — `scaling_cur|scaling_min|scaling_max|cpuinfo_max` из sysfs cpufreq (kHz → Hz)
 - `cpu_throttle_count{cpu}`, `cpu_throttle_seconds_total{cpu}` — thermal throttle, если есть
 - `cpu_cstate_seconds_total{cpu,state}`, `cpu_cstate_usage_total{cpu,state}`, `cpu_cstate_disabled{cpu,state}` — C-state'ы Linux cpuidle из `/sys/devices/system/cpu/cpuN/cpuidle/stateM/` (`time` мкс → секунды, `usage`, `disable`). Нет каталога `cpuidle` (часто VM/контейнер) — skip. Драйвер/governor: `cpu_cstate_driver{driver}`, `cpu_cstate_governor{governor}`
-- на bare-metal: `hwmon_power_watt{name,component,hwmon}`, `hwmon_fan_rpm{name,component,hwmon}`, `hwmon_voltage_volt{name,component,hwmon}` (`in*_input`, мВ → В) вместе с `core_temperature_celsius`
+- на bare-metal: `hwmon_power_watt{name,component,hwmon}`, `hwmon_fan_rpm{name,component,hwmon}`, `hwmon_voltage_volt{name,component,hwmon}` (`in*_input`, мВ → В) вместе с `core_temperature_celsius` (в том числе **без** `temp*_label` — Raspberry Pi `cpu_thermal` / `rp1_adc`); `hwmon_pwm`; `hwmon_alarm` (`rpi_volt` `in0_lcrit_alarm` = undervoltage сейчас); `thermal_zone_celsius` / `thermal_trip_celsius` / `cooling_device_*`; `raspberrypi_throttled*` из sysfs `get_throttled` или `vcgencmd`
+- `system_product_name` / `system_serial` из device-tree — fallback, если нет DMI/SMBIOS (`/sys/class/dmi/id/product_name` или `product_serial` непустые). Не часть `get_thermal()`, работает и без DMI (Raspberry Pi), в том числе в контейнерах.
 
 Заметки по именованию метрик:
 
-- Метрика uptime хоста — `system_uptime_seconds`.
+- `system_uptime_seconds` — возраст PID 1. Classic LXC / Docker / nspawn: `/proc/uptime` — хост; из него вычитается `starttime` PID 1 из `/proc/1/stat` (тики / `USER_HZ`), если `0 < started < host_up` — это возраст контейнера. На bare-metal PID 1 стартует около boot (`starttime` ~0), берётся `/proc/uptime`. lxcfs bind-mount'ит `/proc/uptime` на возраст **контейнера** и не виртуализирует field 22 `/proc/1/stat` (тики с boot **хоста**); детект через `statfs` `FUSE_SUPER_MAGIC` на `/proc/uptime` или строку `/proc/self/mountinfo` (затем `/proc/1/mountinfo`) с mountpoint `/proc/uptime` и fstype/source `fuse.lxcfs`/`lxcfs` — тогда `/proc/uptime` как есть. `started < host_up` только clamp, чтобы мусорный starttime не дал отрицательное. Не использовать `stat(/proc/1)` atime (`noatime` → epoch).
 - Семейства IPMI-метрик экспортируются в lowercase snake_case (`ipmi_*`) для согласованности с Prometheus naming.
 - `interface_address` пропускает интерфейсы, чьё имя начинается с `veth` (тот же 4-символьный префикс, что у `if_receive_*` / `if_transmit_*` / `link_status`). Это снижает churn series Docker container veth. `network_interfaces` по-прежнему считает все интерфейсы, возвращаемые ОС.
 

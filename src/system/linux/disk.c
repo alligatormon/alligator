@@ -5,7 +5,15 @@
 #include "common/selector.h"
 #include "common/logs.h"
 #include "main.h"
+#include "system/linux/disk.h"
 extern aconf *ac;
+
+uint64_t nvme_kelvin_to_celsius(uint64_t kelvin)
+{
+	if (kelvin >= 273)
+		return kelvin - 273;
+	return kelvin;
+}
 
 uint64_t nvme_ioctl_stat(char *dev, char *controller, char *disk) {
 	int fd = open(dev, O_RDWR);
@@ -40,8 +48,9 @@ uint64_t nvme_ioctl_stat(char *dev, char *controller, char *disk) {
     //uint64_t size = to_uint64(buf);
     //uint64_t capacity = to_uint64(buf + 8);
     //uint64_t utilization = to_uint64(buf + 16);
-	uint64_t composite_temp_warn_thresh = to_uint16(buf + 266);
-	uint64_t composite_temp_crit_thresh = to_uint16(buf + 268);
+	/* NVMe Identify WCTEMP/CCTEMP are Kelvin; 0 means not reported. */
+	uint64_t composite_temp_warn_thresh = nvme_kelvin_to_celsius(to_uint16(buf + 266));
+	uint64_t composite_temp_crit_thresh = nvme_kelvin_to_celsius(to_uint16(buf + 268));
 	uint64_t ns_count = to_uint32(buf + 516);
 	uint64_t capacity_total = to_uint128(buf + 280);
 	uint64_t capacity_unalloc = to_uint128(buf + 296);

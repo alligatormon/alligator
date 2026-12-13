@@ -365,6 +365,42 @@ long linux_user_hz(void)
 	return hz;
 }
 
+/* Field 22 of /proc/<pid>/stat: starttime in clock ticks since host boot.
+ * Comm may contain spaces and ')'; skip to the last ')' then count fields. */
+int proc_pid_starttime_ticks(const char *path, uint64_t *out)
+{
+	char buf[LINUXFS_LINE_LENGTH];
+	char *p;
+	int field;
+	FILE *fd;
+
+	if (!path || !out)
+		return 0;
+	fd = fopen(path, "r");
+	if (!fd)
+		return 0;
+	if (!fgets(buf, sizeof(buf), fd)) {
+		fclose(fd);
+		return 0;
+	}
+	fclose(fd);
+	p = strrchr(buf, ')');
+	if (!p)
+		return 0;
+	p++;
+	for (field = 3; field < 22; ++field) {
+		p += strspn(p, " \t");
+		if (!*p)
+			return 0;
+		p += strcspn(p, " \t");
+	}
+	p += strspn(p, " \t");
+	if (!*p)
+		return 0;
+	*out = strtoull(p, NULL, 10);
+	return 1;
+}
+
 void get_proc_info(char *szFileName, char *exName, char *pid_number, int8_t lightweight, process_states *states, int8_t match)
 {
 	char szStatStr[LINUXFS_LINE_LENGTH];

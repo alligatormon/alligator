@@ -647,9 +647,14 @@ void directory_crawl(void *arg)
 	for(;;)
 	{
 		int r = uv_fs_readdir(carg->loop, &readdir_req, readdir_req.ptr, NULL);
-		if (r <= 0)
+		/* uv_fs_readdir() returns 0 once the directory is exhausted; only a
+		 * negative value is an actual error (errno). */
+		if (r == 0)
+			break;
+
+		if (r < 0)
 		{
-			carglog(carg, L_ERROR, "read dir: %s, failed, result: %d\n", path, r);
+			carglog(carg, L_ERROR, "read dir: %s, failed, result: %d, error: %s\n", path, r, uv_strerror(r));
 			break;
 		}
 

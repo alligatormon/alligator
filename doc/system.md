@@ -136,11 +136,17 @@ Slow scrape (`base`):
 - `watchdog_stat{device,type}` — `/sys/class/watchdog/*`
 - `rapl_energy_joules_total{name,index}` — `/sys/class/powercap` (bare-metal only)
 
-On bare-metal, `get_thermal()` also exports hwmon power, fans, and voltages (same walk as `core_temperature_celsius`):
+On bare-metal, `get_thermal()` also exports hwmon power, fans, voltages, PWM, and alarms (same walk as `core_temperature_celsius`). **Unlabeled** `temp*_input` is exported with `component` set to the channel (`temp1`); this is required on Raspberry Pi (`cpu_thermal`, `rp1_adc`).
 
 - `hwmon_power_watt{name,component,hwmon}` — `power*_input` (microwatts → watts)
 - `hwmon_fan_rpm{name,component,hwmon}` — `fan*_input`
 - `hwmon_voltage_volt{name,component,hwmon}` — `in*_input` (millivolts → volts)
+- `hwmon_pwm{name,component,hwmon}` — `pwmN` (0–255)
+- `hwmon_alarm{name,component,hwmon,alarm}` — `*_alarm` (Raspberry Pi `rpi_volt` `in0_lcrit_alarm` is under-voltage now)
+- `thermal_zone_celsius{zone,device}` / `thermal_trip_celsius{zone,type,point}` / `cooling_device_state` / `cooling_device_max` — `/sys/class/thermal`
+- `raspberrypi_throttled` plus `raspberrypi_throttled_now{reason}` / `raspberrypi_throttled_occurred{reason}` from sysfs `get_throttled` or `vcgencmd get_throttled` (`under_voltage`, `freq_capped`, `throttled`, `soft_temp`)
+
+`system_product_name` / `system_serial` from `/proc/device-tree` is a DMI/SMBIOS fallback (skipped when `/sys/class/dmi/id/product_name` or `product_serial` is non-empty). It is not part of `get_thermal()` and still runs when DMI files are absent (Raspberry Pi), including in containers.
 
 `load_average` (`type=load1/5/15`) is the kernel 1/5/15-minute EWMA. On LXC it often reflects the **host**. On LXC, alligator also emits `load_average{type,scope="pidns"}`: an EWMA (τ = 1/5/15 min) of runnable + uninterruptible threads counted from `/proc/<pid>/task/*/stat` in the **current PID namespace** (same input as `task_states`). Host / KVM / Docker builds do not add the `scope` label. Do not use `process_states{state="running"}` as a loadavg proxy: that series is thread-group leaders from `/proc` readdir only.
 
@@ -159,7 +165,7 @@ Cgroup-only systemd builds keep `service_running` / `service_enabled` and do not
 
 Metric naming notes:
 
-- Host uptime metric is `system_uptime_seconds`.
+- Host/container uptime metric is `system_uptime_seconds`: age of PID 1. Classic LXC / Docker / nspawn leave `/proc/uptime` as the **host**; PID 1 `starttime` from `/proc/1/stat` (ticks / `USER_HZ`) is subtracted when `0 < started < host_up` to get container age. On bare metal PID 1 starts near boot (`starttime` ~0), so `/proc/uptime` is kept. lxcfs bind-mounts `/proc/uptime` to **container** age and does not virtualize `/proc/1/stat` field 22 (still ticks since **host** boot); detect it via `statfs` `FUSE_SUPER_MAGIC` on `/proc/uptime` or a `/proc/self/mountinfo` (then `/proc/1/mountinfo`) line whose mountpoint is `/proc/uptime` and fstype/source contains `fuse.lxcfs`/`lxcfs`, and keep `/proc/uptime` as-is. `started < host_up` is only a clamp so garbage starttime cannot emit a negative value. Do not use `stat(/proc/1)` atime (`noatime` made atime epoch so uptime became wall clock).
 - IPMI metric families are exposed in lowercase snake_case (`ipmi_*`) for Prometheus naming consistency.
 - `interface_address` omits interfaces whose name starts with `veth` (same 4-character prefix as `if_receive_*` / `if_transmit_*` / `link_status`). This avoids high-churn Docker container veth series. `network_interfaces` still counts all interfaces returned by the OS.
 

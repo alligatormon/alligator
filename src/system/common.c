@@ -257,6 +257,15 @@ static void system_register_metric_families(context_arg *carg)
 	namespace_metric_family_set(NULL, carg, "hwmon_power_watt", METRIC_TYPE_GAUGE, "hwmon power sensor reading in watts.");
 	namespace_metric_family_set(NULL, carg, "hwmon_fan_rpm", METRIC_TYPE_GAUGE, "hwmon fan speed in RPM.");
 	namespace_metric_family_set(NULL, carg, "hwmon_voltage_volt", METRIC_TYPE_GAUGE, "hwmon voltage sensor reading in volts.");
+	namespace_metric_family_set(NULL, carg, "hwmon_pwm", METRIC_TYPE_GAUGE, "hwmon PWM duty (0-255) from pwmN.");
+	namespace_metric_family_set(NULL, carg, "hwmon_alarm", METRIC_TYPE_GAUGE, "hwmon alarm flag (1=active) by channel and alarm kind.");
+	namespace_metric_family_set(NULL, carg, "thermal_zone_celsius", METRIC_TYPE_GAUGE, "Thermal zone temperature in Celsius from /sys/class/thermal.");
+	namespace_metric_family_set(NULL, carg, "thermal_trip_celsius", METRIC_TYPE_GAUGE, "Thermal zone trip point in Celsius.");
+	namespace_metric_family_set(NULL, carg, "cooling_device_state", METRIC_TYPE_GAUGE, "Current cooling-device state from /sys/class/thermal.");
+	namespace_metric_family_set(NULL, carg, "cooling_device_max", METRIC_TYPE_GAUGE, "Maximum cooling-device state from /sys/class/thermal.");
+	namespace_metric_family_set(NULL, carg, "raspberrypi_throttled", METRIC_TYPE_GAUGE, "Raspberry Pi firmware throttle bitmask from get_throttled or vcgencmd.");
+	namespace_metric_family_set(NULL, carg, "raspberrypi_throttled_now", METRIC_TYPE_GAUGE, "1 if a Raspberry Pi throttle reason is active now.");
+	namespace_metric_family_set(NULL, carg, "raspberrypi_throttled_occurred", METRIC_TYPE_GAUGE, "1 if a Raspberry Pi throttle reason has occurred since boot.");
 	namespace_metric_family_set(NULL, carg, "lvm_lv_size_bytes", METRIC_TYPE_GAUGE, "LVM logical volume size in bytes from device-mapper sysfs.");
 	namespace_metric_family_set(NULL, carg, "lvm_lv_suspended", METRIC_TYPE_GAUGE, "Whether an LVM logical volume is suspended.");
 	namespace_metric_family_set(NULL, carg, "wireguard_device_listen_port", METRIC_TYPE_GAUGE, "WireGuard device listen port.");

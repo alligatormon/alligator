@@ -15,17 +15,25 @@
 #include "api/api.h"
 #ifdef __linux__
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <linux/rtnetlink.h>
 #include <linux/pkt_sched.h>
 #include <linux/dcbnl.h>
 #include "system/linux/qdisc.h"
 #include "system/linux/dcb.h"
 #include "system/linux/host_misc.h"
+#include "system/linux/process.h"
+#include "system/linux/disk.h"
 #endif
 extern aconf *ac;
 void get_system_metrics();
 void system_fast_scrape();
 void system_slow_scrape();
+#ifdef __linux__
+void get_uptime(void);
+void get_device_tree_info(void);
+void get_distribution_name();
+#endif
 
 #ifdef __linux__
 #ifndef TCA_STATS2
@@ -828,6 +836,58 @@ static int ut_metric_exists(const char *query, const char *metric_name)
 	return found;
 }
 
+/* Query by metric name only. Do not use {name="…"}: alligator PromQL treats
+ * label `name` as __name__ and would look up a metric that does not exist. */
+static int ut_metric_has_label(const char *metric_name, const char *lkey, const char *lval)
+{
+	metric_query_context *mqc = promql_parser(NULL, (char *)metric_name, strlen(metric_name));
+	string *body;
+	json_error_t error;
+	json_t *root;
+	uint64_t obj_size;
+	uint64_t i;
+	int found = 0;
+
+	if (!mqc)
+		return 0;
+	body = metric_query_deserialize(1024, mqc, METRIC_SERIALIZER_JSON, 0, NULL, NULL, NULL, NULL, NULL);
+	query_context_free(mqc);
+	if (!body)
+		return 0;
+	root = json_loads(body->s, 0, &error);
+	string_free(body);
+	if (!root)
+		return 0;
+	obj_size = json_array_size(root);
+	for (i = 0; i < obj_size && !found; i++) {
+		json_t *metric = json_array_get(root, i);
+		json_t *labels;
+		const char *sname;
+		json_t *value;
+		int name_ok = 0;
+		int label_ok = 0;
+
+		if (!metric)
+			continue;
+		labels = json_object_get(metric, "labels");
+		if (!labels)
+			continue;
+		json_object_foreach(labels, sname, value) {
+			const char *svalue = json_string_value(value);
+			if (!sname || !svalue)
+				continue;
+			if (!strcmp(sname, "__name__") && !strcmp(svalue, metric_name))
+				name_ok = 1;
+			if (!strcmp(sname, lkey) && !strcmp(svalue, lval))
+				label_ok = 1;
+		}
+		if (name_ok && label_ok)
+			found = 1;
+	}
+	json_decref(root);
+	return found;
+}
+
 #ifdef __linux__
 /* network alone must not scrape WireGuard even when $procfs/net/wireguard_dump exists. */
 void test_wireguard_skipped_under_network_only(void)
@@ -951,6 +1011,231 @@ void test_smbios_processor_socket_labels(void)
 		"processor_status{socket=\"NOCOUNT2\",status=\"Enabled\"}",
 		"processor_status", 1);
 }
+
+#ifdef __linux__
+static int ut_write_text_file(const char *path, const char *contents)
+{
+	FILE *fd = fopen(path, "w");
+	if (!fd)
+		return 0;
+	if (fputs(contents, fd) == EOF) {
+		fclose(fd);
+		return 0;
+	}
+	fclose(fd);
+	return 1;
+}
+
+static int ut_uptime_write_stat(const char *dir, uint64_t start_ticks)
+{
+	char path[PATH_MAX];
+	char statline[512];
+
+	snprintf(statline, sizeof(statline),
+		"1 (init) S 0 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 %llu 0 0 0 0\n",
+		(unsigned long long)start_ticks);
+	snprintf(path, sizeof(path), "%s/1/stat", dir);
+	return ut_write_text_file(path, statline);
+}
+
+static int ut_uptime_case(const char *dir, const char *uptime, uint64_t start_ticks, uint64_t expect)
+{
+	char path[PATH_MAX];
+
+	snprintf(path, sizeof(path), "%s/uptime", dir);
+	if (!ut_write_text_file(path, uptime) || !ut_uptime_write_stat(dir, start_ticks))
+		return 0;
+	get_uptime();
+	metric_test_run(CMP_EQUAL, "system_uptime_seconds", "system_uptime_seconds", expect);
+	return 1;
+}
+
+/* Classic LXC: /proc/uptime is the host; subtract PID 1 starttime.
+ * lxcfs: FUSE/mountinfo, keep /proc/uptime even if starttime < virtualized uptime. */
+static void test_get_uptime_pid1_starttime(void)
+{
+	char tmpl[] = "/tmp/alligator-uptime-XXXXXX";
+	char *dir = mkdtemp(tmpl);
+	char path[PATH_MAX];
+	char *saved;
+	long hz;
+
+	if (!dir || !ac || !ac->system_procfs)
+		return;
+	hz = linux_user_hz();
+	if (hz <= 0) {
+		rmdir(dir);
+		return;
+	}
+	snprintf(path, sizeof(path), "%s/1", dir);
+	if (mkdir(path, 0755) != 0) {
+		rmdir(dir);
+		return;
+	}
+
+	saved = ac->system_procfs;
+	ac->system_procfs = dir;
+	ut_uptime_case(dir, "1000000.00 0.00\n", 500000ULL * (uint64_t)hz, 500000);
+	ut_uptime_case(dir, "3600.25 0.00\n", 864000ULL * (uint64_t)hz, 3600);
+
+	snprintf(path, sizeof(path), "%s/self", dir);
+	if (mkdir(path, 0755) == 0) {
+		snprintf(path, sizeof(path), "%s/self/mountinfo", dir);
+		if (ut_write_text_file(path,
+			"36 25 0:33 /proc/uptime /proc/uptime rw,relatime - fuse.lxcfs /var/lib/lxcfs/proc/uptime rw\n"))
+			ut_uptime_case(dir, "604800.00 0.00\n", 259200ULL * (uint64_t)hz, 604800);
+	}
+	ac->system_procfs = saved;
+
+	snprintf(path, sizeof(path), "%s/self/mountinfo", dir);
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/self", dir);
+	rmdir(path);
+	snprintf(path, sizeof(path), "%s/1/stat", dir);
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/uptime", dir);
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/1", dir);
+	rmdir(path);
+	rmdir(dir);
+}
+
+static void test_get_distribution_name_fallbacks(void)
+{
+	char tmpl[] = "/tmp/alligator-osrel-XXXXXX";
+	char *dir;
+	char path[PATH_MAX];
+	char *saved;
+
+	if (!ac || !ac->system_etcdir)
+		return;
+	dir = mkdtemp(tmpl);
+	if (!dir)
+		return;
+	saved = ac->system_etcdir;
+	ac->system_etcdir = dir;
+	snprintf(path, sizeof(path), "%s/os-release", dir);
+	if (ut_write_text_file(path, "NAME=Arch Linux ARM\nBUILD_ID=rolling\n")) {
+		get_distribution_name();
+		metric_test_run(CMP_EQUAL,
+			"os_distribution{os=\"linux\",name=\"Arch Linux ARM\",version=\"rolling\",pretty=\"Arch Linux ARM rolling\"}",
+			"os_distribution", 1);
+	}
+	if (ut_write_text_file(path, "NAME=Foo\nVERSION_ID=12\n")) {
+		get_distribution_name();
+		metric_test_run(CMP_EQUAL,
+			"os_distribution{os=\"linux\",name=\"Foo\",version=\"12\",pretty=\"Foo 12\"}",
+			"os_distribution", 1);
+	}
+	ac->system_etcdir = saved;
+	unlink(path);
+	rmdir(dir);
+}
+
+/* DMI present: skip /proc/device-tree product/serial. DMI absent: emit unique DT labels. */
+static void test_device_tree_skipped_when_dmi_present(void)
+{
+	char tmpl_proc[] = "/tmp/alligator-dt-proc-XXXXXX";
+	char tmpl_sys[] = "/tmp/alligator-dt-sys-XXXXXX";
+	char *procdir;
+	char *sysdir;
+	char path[PATH_MAX];
+	char *saved_proc;
+	char *saved_sys;
+	int ok = 1;
+
+	if (!ac || !ac->system_procfs || !ac->system_sysfs)
+		return;
+	procdir = mkdtemp(tmpl_proc);
+	if (!procdir)
+		return;
+	sysdir = mkdtemp(tmpl_sys);
+	if (!sysdir) {
+		rmdir(procdir);
+		return;
+	}
+
+	snprintf(path, sizeof(path), "%s/device-tree", procdir);
+	if (mkdir(path, 0755) != 0)
+		ok = 0;
+	snprintf(path, sizeof(path), "%s/class", sysdir);
+	if (ok && mkdir(path, 0755) != 0)
+		ok = 0;
+	snprintf(path, sizeof(path), "%s/class/dmi", sysdir);
+	if (ok && mkdir(path, 0755) != 0)
+		ok = 0;
+	snprintf(path, sizeof(path), "%s/class/dmi/id", sysdir);
+	if (ok && mkdir(path, 0755) != 0)
+		ok = 0;
+
+	if (ok) {
+		saved_proc = ac->system_procfs;
+		saved_sys = ac->system_sysfs;
+		ac->system_procfs = procdir;
+		ac->system_sysfs = sysdir;
+
+		snprintf(path, sizeof(path), "%s/device-tree/model", procdir);
+		ok = ut_write_text_file(path, "DtSkipModel");
+		if (ok) {
+			snprintf(path, sizeof(path), "%s/device-tree/serial-number", procdir);
+			ok = ut_write_text_file(path, "dtbadserial");
+		}
+		if (ok) {
+			snprintf(path, sizeof(path), "%s/class/dmi/id/product_name", sysdir);
+			ok = ut_write_text_file(path, "FromDMI");
+		}
+		if (ok) {
+			get_device_tree_info();
+			assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+				ut_metric_has_label("system_product_name", "name", "DtSkipModel"));
+			assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+				ut_metric_exists("system_serial{serial=\"dtbadserial\"}", "system_serial"));
+		}
+
+		snprintf(path, sizeof(path), "%s/class/dmi/id/product_name", sysdir);
+		unlink(path);
+		snprintf(path, sizeof(path), "%s/device-tree/model", procdir);
+		if (ut_write_text_file(path, "DtEmitModel")) {
+			snprintf(path, sizeof(path), "%s/device-tree/serial-number", procdir);
+			if (ut_write_text_file(path, "dtemitserial")) {
+				get_device_tree_info();
+				assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+					ut_metric_has_label("system_product_name", "name", "DtEmitModel"));
+				assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+					ut_metric_exists("system_serial{serial=\"dtemitserial\"}", "system_serial"));
+			}
+		}
+
+		ac->system_procfs = saved_proc;
+		ac->system_sysfs = saved_sys;
+	}
+
+	snprintf(path, sizeof(path), "%s/device-tree/model", procdir);
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/device-tree/serial-number", procdir);
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/device-tree", procdir);
+	rmdir(path);
+	snprintf(path, sizeof(path), "%s/class/dmi/id/product_name", sysdir);
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/class/dmi/id", sysdir);
+	rmdir(path);
+	snprintf(path, sizeof(path), "%s/class/dmi", sysdir);
+	rmdir(path);
+	snprintf(path, sizeof(path), "%s/class", sysdir);
+	rmdir(path);
+	rmdir(procdir);
+	rmdir(sysdir);
+}
+
+static void test_nvme_kelvin_to_celsius(void)
+{
+	assert_equal_uint(__FILE__, __FUNCTION__, __LINE__, 75ULL, nvme_kelvin_to_celsius(348));
+	assert_equal_uint(__FILE__, __FUNCTION__, __LINE__, 0ULL, nvme_kelvin_to_celsius(273));
+	assert_equal_uint(__FILE__, __FUNCTION__, __LINE__, 0ULL, nvme_kelvin_to_celsius(0));
+	assert_equal_uint(__FILE__, __FUNCTION__, __LINE__, 272ULL, nvme_kelvin_to_celsius(272));
+}
+#endif
 
 void system_test(char *binary) {
 	test_perf_functions_config_and_pure();
@@ -1253,6 +1538,27 @@ void system_test(char *binary) {
     metric_test_run(CMP_EQUAL, "hwmon_power_watt{name=\"intel5500\",component=\"PKG\",hwmon=\"hwmon0\"}", "hwmon_power_watt", 25.0);
     metric_test_run(CMP_EQUAL, "hwmon_fan_rpm{name=\"intel5500\",component=\"fan1\",hwmon=\"hwmon0\"}", "hwmon_fan_rpm", 1200);
     metric_test_run(CMP_EQUAL, "hwmon_voltage_volt{name=\"intel5500\",component=\"VCC\",hwmon=\"hwmon0\"}", "hwmon_voltage_volt", 3.38);
+    metric_test_run(CMP_EQUAL, "core_temperature_celsius{name=\"intel5500\",component=\"temp1\",hwmon=\"hwmon0\"}", "core_temperature_celsius", 75);
+    metric_test_run(CMP_EQUAL, "core_temperature_celsius{name=\"coretemp\",component=\"Core 0\",hwmon=\"hwmon1\"}", "core_temperature_celsius", 26);
+    metric_test_run(CMP_EQUAL, "hwmon_pwm{name=\"intel5500\",component=\"pwm1\",hwmon=\"hwmon0\"}", "hwmon_pwm", 128);
+    metric_test_run(CMP_EQUAL, "hwmon_alarm{name=\"intel5500\",component=\"VCC\",hwmon=\"hwmon0\",alarm=\"lcrit\"}", "hwmon_alarm", 1);
+    metric_test_run(CMP_EQUAL, "thermal_zone_celsius{zone=\"cpu-thermal\",device=\"thermal_zone0\"}", "thermal_zone_celsius", 49);
+    metric_test_run(CMP_EQUAL, "thermal_trip_celsius{zone=\"cpu-thermal\",type=\"critical\",point=\"0\"}", "thermal_trip_celsius", 110);
+    metric_test_run(CMP_EQUAL, "thermal_trip_celsius{zone=\"cpu-thermal\",type=\"active\",point=\"1\"}", "thermal_trip_celsius", 50);
+    metric_test_run(CMP_EQUAL, "cooling_device_state{device=\"cooling_device0\",type=\"pwm-fan\"}", "cooling_device_state", 1);
+    metric_test_run(CMP_EQUAL, "cooling_device_max{device=\"cooling_device0\",type=\"pwm-fan\"}", "cooling_device_max", 4);
+    metric_test_run(CMP_EQUAL, "raspberrypi_throttled", "raspberrypi_throttled", 0x50000);
+    metric_test_run(CMP_EQUAL, "raspberrypi_throttled_now{reason=\"under_voltage\"}", "raspberrypi_throttled_now", 0);
+    metric_test_run(CMP_EQUAL, "raspberrypi_throttled_occurred{reason=\"under_voltage\"}", "raspberrypi_throttled_occurred", 1);
+    metric_test_run(CMP_EQUAL, "raspberrypi_throttled_occurred{reason=\"throttled\"}", "raspberrypi_throttled_occurred", 1);
+    metric_test_run(CMP_EQUAL, "system_uptime_seconds", "system_uptime_seconds", 194556);
+    test_get_uptime_pid1_starttime();
+    test_nvme_kelvin_to_celsius();
+    metric_test_run(CMP_EQUAL, "os_distribution{os=\"linux\",name=\"CentOS Linux\",version=\"7 (Core)\",pretty=\"CentOS Linux 7 (Core)\"}", "os_distribution", 1);
+    test_get_distribution_name_fallbacks();
+    metric_test_run(CMP_EQUAL, "system_product_name{name=\"Raspberry Pi 5 Model B Rev 1.1\"}", "system_product_name", 1);
+    metric_test_run(CMP_EQUAL, "system_serial{serial=\"deadbeefcafebabe\"}", "system_serial", 1);
+    test_device_tree_skipped_when_dmi_present();
     metric_test_run(CMP_EQUAL, "lvm_lv_size_bytes{vg=\"vg0\",lv=\"lvroot\",device=\"dm-10\"}", "lvm_lv_size_bytes", 1048576);
     metric_test_run(CMP_EQUAL, "wireguard_device_listen_port{device=\"wg0\"}", "wireguard_device_listen_port", 51820);
     metric_test_run(CMP_EQUAL, "wireguard_device_peers{device=\"wg0\"}", "wireguard_device_peers", 1);
