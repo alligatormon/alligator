@@ -47,13 +47,13 @@ static void emit_firewall_counter(const char *handler, const char *table, const 
 		"handler", handler_l, "table", table_l, "chain", chain_l, "verdict", verdict_l, "userdata", userdata_l);
 }
 
-static void emit_firewall_works(const char *handler, int works)
+static void emit_firewall_up(const char *handler, int works)
 {
 	char handler_l[32];
 	uint64_t val = works ? 1 : 0;
 
 	strlcpy(handler_l, handler, sizeof(handler_l));
-	metric_add_labels("firewall_works", &val, DATATYPE_UINT, ac->system_carg, "handler", handler_l);
+	metric_add_labels("firewall_up", &val, DATATYPE_UINT, ac->system_carg, "handler", handler_l);
 }
 
 static void trim_line(char *line)
@@ -269,7 +269,7 @@ static void pf_collect_rules(void)
 	pclose(fp);
 
 	if (rules_seen)
-		emit_firewall_works("pf", 1);
+		emit_firewall_up("pf", 1);
 }
 
 static void pf_collect_labels(void)
@@ -321,7 +321,7 @@ static void pf_collect_labels(void)
 	pclose(fp);
 
 	if (labels_seen)
-		emit_firewall_works("pf", 1);
+		emit_firewall_up("pf", 1);
 }
 
 static int pf_enabled(void)
@@ -451,7 +451,7 @@ static void ipfw_collect(void)
 	pclose(fp);
 
 	if (rules_seen)
-		emit_firewall_works("ipfw", 1);
+		emit_firewall_up("ipfw", 1);
 }
 #endif
 

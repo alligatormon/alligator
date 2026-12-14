@@ -705,7 +705,9 @@ system {
 `perf_events=1` и `perf_events=on` — тот же переключатель. Это не `system { perf_events; }`: тот остаётся host-коллектором счётчиков (`perf_events_total`, `perf_events_scaling_ratio`, без метки `function`). Имена функций ядра — это `perf_functions`, выше.
 
 ### docker
-Задаёт socket docker daemon. По умолчанию `http://unix:/var/run/docker.sock:/containers/json`.
+Задаёт endpoint docker daemon. По умолчанию `http://unix:/var/run/docker.sock:/containers/json`. TCP или TLS, например `http://127.0.0.1:2375/containers/json`, — тот же scrape `docker_labels` по сети.
+
+Пока endpoint недоступен, alligator повторяет попытку на каждом цикле агрегатора и не пишет ошибку connect на каждом scrape. Отсутствие файла unix-сокета (`ENOENT`) видно до connect, и попытка пропускается. Существующий файл сокета ещё не означает, что daemon на месте: попытка connect идёт, а строка info о возврате пишется только после успешного connect. Отказ, таймаут, недоступность хоста или сброс соединения, а также `ENOENT`, если сокет исчез между проверкой и connect, — одна строка info, когда endpoint пропал, и одна, когда соединение снова установилось. `alligator_session_connect_ok` у `docker_labels` остаётся 0, пока connect не успешен. Ошибка прав и прочие сбои по-прежнему пишутся как error на каждой попытке. Строки info видны при уровне лога процесса не ниже info (по умолчанию `error`, и тогда их нет).
 
 ### libvirt
 Опционально. Путь к `libvirt.so` в top-level блоке `modules` (как у `rpmlib` / `nvml`). Автопоиск soname не выполняется.

@@ -50,6 +50,11 @@ void filetailer_write_state_foreach(void *funcarg, void *arg);
 #include "events/tls.h"
 #include <errno.h>
 char* unix_tcp_client(context_arg* carg);
+int unix_client_docker_sock_probe(context_arg *carg);
+int docker_endpoint_down(int status);
+int docker_endpoint_note_connect_fail(context_arg *carg, int status);
+void docker_endpoint_note_connect_ok(context_arg *carg);
+int docker_endpoint_note_timeout(context_arg *carg);
 void unix_tcp_client_del(context_arg *carg);
 void tcp_client_del(context_arg *carg);
 void tcp_client_handler(void);
@@ -3333,6 +3338,159 @@ static void test_client_registry_paths(void)
     ac->aggregator = saved_aggr;
 }
 
+static void test_docker_sock_probe(void)
+{
+    context_arg *carg;
+    context_arg *plain;
+    char dir[] = "/tmp/alligator-dockersock-XXXXXX";
+    char path[HOSTHEADER_SIZE];
+    char query[512];
+    FILE *f;
+    int rc;
+
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, unix_client_docker_sock_probe(NULL));
+
+    plain = calloc(1, sizeof(*plain));
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, plain);
+    snprintf(plain->host, sizeof(plain->host), "%s", "/no/such/alligator-docker.sock");
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, unix_client_docker_sock_probe(plain));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, DOCKER_SOCK_UNKNOWN, plain->docker_sock_state);
+    free(plain);
+
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, mkdtemp(dir));
+    snprintf(path, sizeof(path), "%s/docker.sock", dir);
+
+    carg = calloc(1, sizeof(*carg));
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, carg);
+    carg->docker_sock_probe = 1;
+    carg->parser_name = "docker_labels";
+    carg->key = "ut-docker-sock";
+    snprintf(carg->host, sizeof(carg->host), "%s", path);
+
+    if (geteuid() != 0) {
+        chmod(dir, 0);
+        rc = unix_client_docker_sock_probe(carg);
+        chmod(dir, 0700);
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, rc);
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, DOCKER_SOCK_UNKNOWN, carg->docker_sock_state);
+    }
+
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, unix_client_docker_sock_probe(carg));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, DOCKER_SOCK_ABSENT, carg->docker_sock_state);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, unix_client_docker_sock_probe(carg));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, DOCKER_SOCK_ABSENT, carg->docker_sock_state);
+
+    snprintf(query, sizeof(query),
+        "alligator_session_connect_ok{host=\"%s\",parser=\"docker_labels\"}", path);
+    metric_test_run(CMP_EQUAL, query, "alligator_session_connect_ok", 0);
+
+    f = fopen(path, "w");
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, f);
+    if (f)
+        fclose(f);
+    /* Path on disk allows connect and does not count as recovery. */
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, unix_client_docker_sock_probe(carg));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, DOCKER_SOCK_ABSENT, carg->docker_sock_state);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, docker_endpoint_note_connect_fail(carg, UV_ECONNREFUSED));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, DOCKER_SOCK_ABSENT, carg->docker_sock_state);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, unix_client_docker_sock_probe(carg));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, DOCKER_SOCK_ABSENT, carg->docker_sock_state);
+
+    docker_endpoint_note_connect_ok(carg);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, DOCKER_SOCK_PRESENT, carg->docker_sock_state);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, unix_client_docker_sock_probe(carg));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, DOCKER_SOCK_PRESENT, carg->docker_sock_state);
+
+    unlink(path);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, unix_client_docker_sock_probe(carg));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, DOCKER_SOCK_ABSENT, carg->docker_sock_state);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, unix_client_docker_sock_probe(carg));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, DOCKER_SOCK_ABSENT, carg->docker_sock_state);
+
+    rmdir(dir);
+    free(carg);
+}
+
+static void test_docker_endpoint_down(void)
+{
+    context_arg *carg;
+    char query[256];
+
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, docker_endpoint_down(UV_ECONNREFUSED));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, docker_endpoint_down(UV_ETIMEDOUT));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, docker_endpoint_down(UV_EHOSTUNREACH));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, docker_endpoint_down(UV_ENETUNREACH));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, docker_endpoint_down(UV_EHOSTDOWN));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, docker_endpoint_down(UV_ENETDOWN));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, docker_endpoint_down(UV_ENONET));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, docker_endpoint_down(UV_ECONNRESET));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, docker_endpoint_down(UV_ECONNABORTED));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, docker_endpoint_down(UV_ENOENT));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, docker_endpoint_down(UV_EAI_AGAIN));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, docker_endpoint_down(UV_EAI_NONAME));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, docker_endpoint_down(UV_EACCES));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, docker_endpoint_down(UV_EINVAL));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, docker_endpoint_down(0));
+
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, docker_endpoint_note_connect_fail(NULL, UV_ECONNREFUSED));
+    docker_endpoint_note_connect_ok(NULL);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, docker_endpoint_note_timeout(NULL));
+
+    carg = calloc(1, sizeof(*carg));
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, carg);
+    carg->parser_name = "docker_labels";
+    carg->key = "ut-docker-tcp";
+    snprintf(carg->host, sizeof(carg->host), "%s", "10.255.255.1");
+    snprintf(carg->port, sizeof(carg->port), "%s", "2375");
+
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, docker_endpoint_note_connect_fail(carg, UV_ECONNREFUSED));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, DOCKER_SOCK_UNKNOWN, carg->docker_sock_state);
+
+    carg->docker_sock_probe = 1;
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, docker_endpoint_note_connect_fail(carg, UV_EACCES));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, DOCKER_SOCK_UNKNOWN, carg->docker_sock_state);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, docker_endpoint_note_connect_fail(carg, UV_EINVAL));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, DOCKER_SOCK_UNKNOWN, carg->docker_sock_state);
+
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, docker_endpoint_note_connect_fail(carg, UV_ECONNREFUSED));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, DOCKER_SOCK_ABSENT, carg->docker_sock_state);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, docker_endpoint_note_connect_fail(carg, UV_ECONNREFUSED));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, DOCKER_SOCK_ABSENT, carg->docker_sock_state);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, docker_endpoint_note_connect_fail(carg, UV_ENOENT));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, DOCKER_SOCK_ABSENT, carg->docker_sock_state);
+
+    docker_endpoint_note_connect_ok(carg);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, DOCKER_SOCK_PRESENT, carg->docker_sock_state);
+    docker_endpoint_note_connect_ok(carg);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, DOCKER_SOCK_PRESENT, carg->docker_sock_state);
+
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, docker_endpoint_note_connect_fail(carg, UV_EACCES));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, DOCKER_SOCK_PRESENT, carg->docker_sock_state);
+
+    carg->connect_time_finish.sec = 1;
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, docker_endpoint_note_timeout(carg));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, DOCKER_SOCK_PRESENT, carg->docker_sock_state);
+
+    carg->connect_time_finish.sec = 0;
+    carg->connect_time_finish.nsec = 0;
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, docker_endpoint_note_timeout(carg));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, DOCKER_SOCK_ABSENT, carg->docker_sock_state);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, docker_endpoint_note_timeout(carg));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, DOCKER_SOCK_ABSENT, carg->docker_sock_state);
+
+    snprintf(query, sizeof(query),
+        "alligator_session_connect_ok{host=\"10.255.255.1\",parser=\"docker_labels\"}");
+    metric_test_run(CMP_EQUAL, query, "alligator_session_connect_ok", 0);
+
+    carg->docker_sock_probe = 0;
+    carg->docker_sock_state = DOCKER_SOCK_PRESENT;
+    carg->connect_time_finish.sec = 0;
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, docker_endpoint_note_timeout(carg));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, DOCKER_SOCK_PRESENT, carg->docker_sock_state);
+
+    free(carg);
+}
+
 static void test_metric_transform_paths(void)
 {
     json_error_t error;
@@ -5686,6 +5844,8 @@ static void run_helpers_and_events_suites(void)
     test_filetailer_schedule_open_on_rotation();
     test_kmsg_reader();
     test_client_registry_paths();
+    test_docker_sock_probe();
+    test_docker_endpoint_down();
     test_metric_str_build_named_namespaces();
     test_metric_str_build_default_namespace();
     test_metric_restore_json_past_1mb();

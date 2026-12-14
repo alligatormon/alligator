@@ -22,6 +22,8 @@
 #include "probe/grpc.h"
 #include "common/http2_grpc.h"
 #include "common/url.h"
+#include <errno.h>
+#include <sys/stat.h>
 extern aconf* ac;
 
 #define carglog_elapsed_ms(carg, when) getrtime_elapsed_ms((carg)->connect_time, (when))
@@ -642,8 +644,9 @@ void tls_connected(uv_connect_t* req, int status)
 	if (status < 0) {
 		ok = 0;
 		alligator_session_connect_ok_set(carg, ok);
-		carglog(carg, L_ERROR, "tcp client: TLS connect failed key=%s host=%s error=%s\n",
-			carg->key ? carg->key : "?", carg->host, uv_strerror(status));
+		if (!docker_endpoint_note_connect_fail(carg, status))
+			carglog(carg, L_ERROR, "tcp client: TLS connect failed key=%s host=%s error=%s\n",
+				carg->key ? carg->key : "?", carg->host, uv_strerror(status));
 		if (probe_emit_tcp_success(carg))
 			probe_metric_success(carg, 0);
 		if (probe_grpc_is(carg))
@@ -657,6 +660,7 @@ void tls_connected(uv_connect_t* req, int status)
 
 	carg->connect_time_finish = setrtime();
 	carg->read_time = setrtime();
+	docker_endpoint_note_connect_ok(carg);
 	carglog(carg, L_DEBUG, "tcp client: TLS connected key=%s host=%s port=%s status=%d\n", carg->key, carg->host, carg->port, status);
 
 	tcp_client_start_app(carg);
@@ -672,8 +676,9 @@ void tcp_connected(uv_connect_t* req, int status)
 	{
 		ok = 0;
 		alligator_session_connect_ok_set(carg, ok);
-		carglog(carg, L_ERROR, "tcp client: connect failed key=%s host=%s port=%s error=%s\n",
-			carg->key ? carg->key : "?", carg->host, carg->port, uv_strerror(status));
+		if (!docker_endpoint_note_connect_fail(carg, status))
+			carglog(carg, L_ERROR, "tcp client: connect failed key=%s host=%s port=%s error=%s\n",
+				carg->key ? carg->key : "?", carg->host, carg->port, uv_strerror(status));
 		if (probe_emit_tcp_success(carg))
 			probe_metric_success(carg, 0);
 		if (probe_grpc_is(carg))
@@ -693,6 +698,7 @@ void tcp_connected(uv_connect_t* req, int status)
 	}
 
 	alligator_session_connect_ok_set(carg, ok);
+	docker_endpoint_note_connect_ok(carg);
 	if (probe_emit_tcp_success(carg) && !carg->tls)
 		probe_metric_success(carg, 1);
 	tcp_client_start_app(carg);
@@ -719,7 +725,8 @@ void tcp_timeout_timer(uv_timer_t *timer)
 		return;
 	}
 
-	carglog(carg, L_WARN, "tcp client: timeout key=%s host=%s port=%s tls=%d timeout_ms=%"u64"\n", carg->key, carg->host, carg->port, carg->tls, carg->timeout);
+	if (!docker_endpoint_note_timeout(carg))
+		carglog(carg, L_WARN, "tcp client: timeout key=%s host=%s port=%s tls=%d timeout_ms=%"u64"\n", carg->key, carg->host, carg->port, carg->tls, carg->timeout);
 	(carg->timeout_counter)++;
 
 	if (!carg->parsed) {
@@ -896,6 +903,89 @@ void tcp_client_repeat_period(uv_timer_t *timer)
 	tcp_client_connect((void*)carg);
 }
 
+int docker_endpoint_down(int status)
+{
+	switch (status) {
+	case UV_ECONNREFUSED:
+	case UV_ETIMEDOUT:
+	case UV_EHOSTUNREACH:
+	case UV_ENETUNREACH:
+	case UV_EHOSTDOWN:
+	case UV_ENETDOWN:
+	case UV_ENONET:
+	case UV_ECONNRESET:
+	case UV_ECONNABORTED:
+	case UV_ENOENT:
+	case UV_EAI_AGAIN:
+	case UV_EAI_FAIL:
+	case UV_EAI_NODATA:
+	case UV_EAI_NONAME:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+int docker_endpoint_note_connect_fail(context_arg *carg, int status)
+{
+	if (!carg || !carg->docker_sock_probe || !docker_endpoint_down(status))
+		return 0;
+	if (carg->docker_sock_state != DOCKER_SOCK_ABSENT)
+		carglog(carg, L_INFO, "tcp client: docker endpoint absent key=%s host=%s port=%s error=%s\n",
+			carg->key ? carg->key : "?", carg->host, carg->port, uv_strerror(status));
+	carg->docker_sock_state = DOCKER_SOCK_ABSENT;
+	return 1;
+}
+
+void docker_endpoint_note_connect_ok(context_arg *carg)
+{
+	if (!carg || !carg->docker_sock_probe)
+		return;
+	if (carg->docker_sock_state == DOCKER_SOCK_ABSENT)
+		carglog(carg, L_INFO, "tcp client: docker endpoint present key=%s host=%s port=%s\n",
+			carg->key ? carg->key : "?", carg->host, carg->port);
+	carg->docker_sock_state = DOCKER_SOCK_PRESENT;
+}
+
+int docker_endpoint_note_timeout(context_arg *carg)
+{
+	if (!carg || !carg->docker_sock_probe)
+		return 0;
+	/* A timeout after the TCP handshake is a slow daemon, not a missing one. */
+	if (carg->connect_time_finish.sec || carg->connect_time_finish.nsec)
+		return 0;
+	if (carg->docker_sock_state != DOCKER_SOCK_ABSENT)
+		carglog(carg, L_INFO, "tcp client: docker endpoint absent, connect timeout key=%s host=%s port=%s\n",
+			carg->key ? carg->key : "?", carg->host, carg->port);
+	carg->docker_sock_state = DOCKER_SOCK_ABSENT;
+	alligator_session_connect_ok_set(carg, 0);
+	return 1;
+}
+
+int unix_client_docker_sock_probe(context_arg *carg)
+{
+	struct stat st;
+
+	if (!carg || !carg->docker_sock_probe)
+		return 1;
+
+	/* The file existing is not recovery. A leftover socket (dockerd killed,
+	   nothing accepting) would otherwise flip ABSENT→PRESENT here and
+	   PRESENT→ABSENT on the refused connect, two info lines every cycle.
+	   PRESENT is set only after connect succeeds. */
+	if (stat(carg->host, &st) == 0)
+		return 1;
+	if (errno == ENOENT) {
+		if (carg->docker_sock_state != DOCKER_SOCK_ABSENT)
+			carglog(carg, L_INFO, "unix client: docker socket absent, skipping connect key=%s path=%s\n",
+				carg->key ? carg->key : "?", carg->host);
+		carg->docker_sock_state = DOCKER_SOCK_ABSENT;
+		alligator_session_connect_ok_set(carg, 0);
+		return 0;
+	}
+	return 1;
+}
+
 void unix_client_connect(void *arg)
 {
 	context_arg *carg = arg;
@@ -908,6 +998,11 @@ void unix_client_connect(void *arg)
 
 	if (carg->proxy)
 		carglog(carg, L_WARN, "unix client ignores proxy key %s path %s\n", carg->key ? carg->key : "?", carg->host);
+
+	/* Before lock and the period timer: an absent socket must not stick the
+	   carg, or the next crawl would return at the lock check. */
+	if (!unix_client_docker_sock_probe(carg))
+		return;
 
 	if (carg->period && !carg->close_counter) {
 		carg->period_timer = alligator_cache_get(ac->uv_cache_timer, sizeof(uv_timer_t));

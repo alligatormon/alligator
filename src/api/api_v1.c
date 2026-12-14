@@ -1555,6 +1555,10 @@ static void http_api_v1_apply(string *response, http_reply_data* http_data, cons
 
 								char *query = gen_http_query(0, hi->query, NULL, hi->host, "alligator", hi->auth, "1.0", NULL, NULL, NULL);
 								context_arg *carg = context_arg_json_fill(cvalue, hi, docker_labels, "docker_labels", query, 0, NULL, NULL, 0, ac->loop, NULL, 0, NULL, 0);
+								/* Unix ENOENT and a TCP/TLS refused or timed-out connect share this flag.
+								   An explicitly configured non-docker scrape stays on the error path. */
+								if (carg)
+									carg->docker_sock_probe = 1;
 								if (!smart_aggregator(carg))
 									carg_free(carg);
 

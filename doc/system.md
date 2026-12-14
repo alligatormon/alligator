@@ -849,7 +849,9 @@ system {
 `perf_events=1` and `perf_events=on` are the same switch. This is separate from `system { perf_events; }`, which stays the host counting collector (`perf_events_total`, `perf_events_scaling_ratio`, no `function` label). Kernel leaf names are `perf_functions`, above.
 
 ### docker
-Specifies the socket of the docker daemon. The default is `http://unix:/var/run/docker.sock:/containers/json`.
+Specifies the docker daemon endpoint. The default is `http://unix:/var/run/docker.sock:/containers/json`. A TCP or TLS URL such as `http://127.0.0.1:2375/containers/json` is the same `docker_labels` scrape over the network.
+
+While the endpoint is down, alligator retries every aggregator cycle and does not log a connect error on every scrape. A missing unix socket (`ENOENT`) is seen before connect and the attempt is skipped. An existing socket file is not recovery: alligator still connects, and the info line for coming back is logged only after that connect succeeds. A refused, timed out, unreachable, or reset connection — and `ENOENT` if the socket disappears between that check and connect — is one info line when the endpoint disappears and one when a connection succeeds again. `alligator_session_connect_ok` for `docker_labels` stays 0 until a connect succeeds. Permission errors and other failures stay errors on every attempt. The info lines follow the process log level (the default `error` hides them).
 
 ### libvirt
 Optional. Path to `libvirt.so` in the top-level `modules` block (same pattern as `rpmlib` / `nvml`). There is no automatic soname search.

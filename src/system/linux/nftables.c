@@ -1577,8 +1577,8 @@ void nftables_send_query(int setfd, uint16_t nlmsg_type, int nlmsg_flags, uint32
 					alligator_ht *port_expressions = labels_dup(label_expression);
 					metric_add("firewall_packets_total", label_expression, &expression->packets, DATATYPE_UINT, ac->cadvisor_carg);
 					metric_add("firewall_bytes_total", bytes_expressions, &expression->bytes, DATATYPE_UINT, ac->cadvisor_carg);
-					metric_add("nfset_address_total", addrsize_expressions, &expression->addrsize, DATATYPE_UINT, ac->cadvisor_carg);
-					metric_add("nfset_ports_total", port_expressions, &expression->portsize, DATATYPE_UINT, ac->cadvisor_carg);
+					metric_add("nfset_addresses", addrsize_expressions, &expression->addrsize, DATATYPE_UINT, ac->cadvisor_carg);
+					metric_add("nfset_ports", port_expressions, &expression->portsize, DATATYPE_UINT, ac->cadvisor_carg);
 
 					carglog(ac->system_carg, L_INFO, "table '%s', chain: '%s', userdata: '%s', expr: '%s', packets %lu, bytes %lu, verdict '%s'\n", table, chain, userdata, expstr ? expstr->s : "", expression->packets, expression->bytes, verdict_str);
 

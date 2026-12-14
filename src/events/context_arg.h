@@ -36,6 +36,12 @@
 #include "events/proxy.h"
 #define ENTRYPOINT_RETURN_EMPTY 1
 #define ENTRYPOINT_AGGREGATION_COUNT 1
+/* docker_sock_state. 0 matches a calloc'd carg. */
+enum {
+	DOCKER_SOCK_UNKNOWN = 0,
+	DOCKER_SOCK_ABSENT = 1,
+	DOCKER_SOCK_PRESENT = 2
+};
 enum ssl_mode { SSLMODE_SERVER, SSLMODE_CLIENT };
 
 struct log_channel;
@@ -101,6 +107,12 @@ struct context_arg
 	char *query_url;
 	//char *port;
 	uint16_t lock; // lock for aggregator scrape
+	/* docker_labels only (unix socket or TCP/TLS). A missing socket and a
+	   refused, timed out, or unreachable endpoint log once per state change.
+	   PRESENT is set only after connect succeeds, not when the socket file
+	   merely exists. docker_sock_state: DOCKER_SOCK_UNKNOWN / ABSENT / PRESENT. */
+	uint8_t docker_sock_probe;
+	uint8_t docker_sock_state;
 	uint8_t data_lock; // lock for parser scrape
 	/* Oneshot is waiting on async getaddrinfo; skip crawl re-resolve spam. */
 	uint8_t dns_awaiting;

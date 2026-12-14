@@ -2,6 +2,8 @@ Changelog
 
 ## 3.1.0
 
+- **system / firewall (nftables, BSD):** nftables set sizes `nfset_address_total` / `nfset_ports_total` → `nfset_addresses` / `nfset_ports` — they are GAUGEs, so the `_total` counter suffix was wrong. FreeBSD/macOS `firewall_works` → `firewall_up`, matching the `*_up` status convention. `firewall_bytes_total` / `firewall_packets_total` were already correct in both collectors.
+
 - **system / thermal:** `core_temperature_celsius` is emitted for unlabeled `temp*_input` (Raspberry Pi `cpu_thermal` / `rp1_adc` have no `temp*_label`). Also `hwmon_alarm` (`in0_lcrit_alarm`, …), `hwmon_pwm`, `/sys/class/thermal` zones/trips/cooling devices, and Raspberry Pi firmware `get_throttled` (`raspberrypi_throttled*`, with `vcgencmd` fallback).
 
 - **system / device-tree:** `system_product_name` / `system_serial` from `/proc/device-tree` is a DMI/SMBIOS fallback (skipped when `/sys/class/dmi/id/product_name` or `product_serial` is non-empty). Not part of `get_thermal()`; still runs when DMI files are absent (Raspberry Pi), including in containers.
@@ -21,6 +23,8 @@ Changelog
 - **log_channel / TCP+HTTP buffer:** named TCP and HTTP destinations buffer outbound lines in memory (default `8MB`) and optionally spill to disk (`buffer_disk`, default cap `256MB`) before the socket write. Multithreaded entrypoints only enqueue under a mutex; disk migrate/refill runs on a shared worker pool sized by `buffer_threads` (also the TCP in-flight write depth). Drops use `buffer_full` / `too_large` only after every enabled tier is full. `buffer_memory 0` keeps the legacy one-slot `busy`/`disconnected` behavior. Gauge: `alligator_log_channel_buffer_bytes{channel,tier}`.
 
 - **system / ttl:** `system { ttl <time>; }` (JSON `"system": { "ttl": … }`) overrides host-metric TTL on `system_carg`. Global `ttl` still inherits into `system_carg` (with floor **600s**) unless `system { ttl }` was set. Default remains **600s**; values `< 600` (including `≤ 0`) clamp to 600 so slow collectors (e.g. `packages` ~5m) do not expire between scrapes. `cadvisor` keeps its own carg TTL.
+
+- **cadvisor / docker:** a down docker endpoint no longer logs `tcp client: connect failed` on every scrape. `docker_labels` (unix socket or TCP/TLS) logs once at info when the endpoint disappears and once when a connection succeeds again, and retries on the next aggregator cycle. A missing unix socket (`ENOENT`) skips the connect. A leftover socket file is not treated as recovery: a refused connect stays silent after the first absence line. Refused, timed out, unreachable, and reset connections are the same one-shot info. `alligator_session_connect_ok{parser="docker_labels"}` stays 0 until a connect succeeds. Permission and other errors still use the normal connect path.
 
 ## 3.0.2
 

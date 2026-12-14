@@ -317,12 +317,12 @@ static void system_register_metric_families(context_arg *carg)
 	namespace_metric_family_set(NULL, carg, "core_temperature_celsius", METRIC_TYPE_GAUGE, "Core/component temperature in degrees Celsius by sensor labels.");
 	namespace_metric_family_set(NULL, carg, "firewall_packets_total", METRIC_TYPE_COUNTER, "Total firewall packets by chain/rule labels.");
 	namespace_metric_family_set(NULL, carg, "firewall_bytes_total", METRIC_TYPE_COUNTER, "Total firewall bytes by chain/rule labels.");
-	namespace_metric_family_set(NULL, carg, "firewall_works", METRIC_TYPE_GAUGE, "Firewall operational status marker on host.");
+	namespace_metric_family_set(NULL, carg, "firewall_up", METRIC_TYPE_GAUGE, "Whether the host firewall backend is operational (1) or not (0).");
 	namespace_metric_family_set(NULL, carg, "firewall_ipset_update_error", METRIC_TYPE_COUNTER, "Total ipset update errors.");
 	namespace_metric_family_set(NULL, carg, "firewall_iptables_update_error", METRIC_TYPE_COUNTER, "Total iptables update errors.");
 	namespace_metric_family_set(NULL, carg, "firewall_iptables_update_rules", METRIC_TYPE_COUNTER, "Total iptables rules update operations.");
-	namespace_metric_family_set(NULL, carg, "nfset_address_total", METRIC_TYPE_GAUGE, "Total addresses in an nftables set.");
-	namespace_metric_family_set(NULL, carg, "nfset_ports_total", METRIC_TYPE_GAUGE, "Total ports in an nftables set.");
+	namespace_metric_family_set(NULL, carg, "nfset_addresses", METRIC_TYPE_GAUGE, "Addresses in an nftables set.");
+	namespace_metric_family_set(NULL, carg, "nfset_ports", METRIC_TYPE_GAUGE, "Ports in an nftables set.");
 	namespace_metric_family_set(NULL, carg, "systemd_scopes_count", METRIC_TYPE_GAUGE, "Count of discovered systemd scopes by type.");
 	namespace_metric_family_set(NULL, carg, "utmp_logged_in_timestamp_seconds", METRIC_TYPE_GAUGE, "Login timestamp from utmp records in Unix seconds.");
 	namespace_metric_family_set(NULL, carg, "system_manufacturer", METRIC_TYPE_GAUGE, "System manufacturer information as labels.");

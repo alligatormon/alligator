@@ -837,7 +837,9 @@ static int ut_metric_exists(const char *query, const char *metric_name)
 }
 
 /* Query by metric name only. Do not use {name="…"}: alligator PromQL treats
- * label `name` as __name__ and would look up a metric that does not exist. */
+ * label `name` as __name__ and would look up a metric that does not exist.
+ * Callers live in the Linux-only device-tree test below. */
+#ifdef __linux__
 static int ut_metric_has_label(const char *metric_name, const char *lkey, const char *lval)
 {
 	metric_query_context *mqc = promql_parser(NULL, (char *)metric_name, strlen(metric_name));
@@ -887,6 +889,7 @@ static int ut_metric_has_label(const char *metric_name, const char *lkey, const 
 	json_decref(root);
 	return found;
 }
+#endif
 
 #ifdef __linux__
 /* network alone must not scrape WireGuard even when $procfs/net/wireguard_dump exists. */

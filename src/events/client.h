@@ -14,6 +14,15 @@ void unix_tcp_client_del(context_arg *carg);
 void tcp_client_del(context_arg *carg);
 void tcp_client_connect(void *arg);
 void unix_client_connect(void *arg);
+/* 1 = proceed with connect, 0 = docker socket is absent (ENOENT), skip this tick. */
+int unix_client_docker_sock_probe(context_arg *carg);
+/* 1 = this libuv status means the docker daemon is not accepting connections. */
+int docker_endpoint_down(int status);
+/* 1 = docker_labels soft failure: one info line, then silence. 0 = caller logs L_ERROR. */
+int docker_endpoint_note_connect_fail(context_arg *carg, int status);
+void docker_endpoint_note_connect_ok(context_arg *carg);
+/* 1 = docker_labels connect never finished; the timeout is the absent signal. */
+int docker_endpoint_note_timeout(context_arg *carg);
 void tcp_client_handler();
 void tcp_client_start_app(context_arg *carg);
 void tcp_client_fail_session(context_arg *carg);
