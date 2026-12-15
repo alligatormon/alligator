@@ -77,12 +77,115 @@ These appear outside context blocks (plain config) or as top-level JSON keys:
 | `workers` | libuv thread pool size (`auto` or integer) |
 | `metrictree_hashfunc` | Metric tree hash: `lookup3`, `murmur`, `crc32`, `XXH3` |
 | `process_shell` | Shell for process spawner (default `/bin/sh`) |
-| `url_scheme_allow` | Schemes allowed for **remote** config sources (HTTP API, etcd/consul configuration and discovery, Kubernetes annotation scrape URLs). Local file/env config is not filtered. Default is every built-in scheme **except** `exec`, `file`, `unix`, and `unixgram`. A URL whose authority is a Unix socket (`unix://…`, `unixgram://…`, or `scheme://unix:…` / `scheme://unixgram:…` such as `http://unix:/var/run/docker.sock:…`) is allowed only when `unix` or `unixgram` respectively is listed (listing `http` alone is not enough). Plain: `url_scheme_allow http https tcp;`. JSON: `"url_scheme_allow": ["http","https","tcp"]`. Remote sources cannot change this list. Pod annotation scrape URLs always use the pod IP and container port; `alligator/<port>-path` and `-proto` cannot point at another host. |
+| `url_scheme_allow` | Schemes a remote configuration source may use. Local file and environment configuration are applied as written. [Details](#url_scheme_allow). |
 | `persistence` | `{ directory, period, promql }` — metric persistence directory, flush interval, and optional PromQL selectors |
 
 `promql` is an array of PromQL instant selectors (`"promql": ["metric_name{label=\"x\"}", "other_metric"]`). In plain config repeat `promql` inside the `persistence` block. A selector may be a bare name (`other_metric`), a quoted string, or unquoted with braces (`node_cpu_seconds_total{mode="idle"}`). Absent or empty means every series is written to `metric_dump`. A series is written when it matches any selector. Invalid selectors are skipped; if all of them are invalid, nothing is written.
 
 See [Available units for time data](#available-units-for-time-data-in-configuration-file) for duration syntax.
+
+## url_scheme_allow
+
+A process-wide list of URL schemes that a **remote** configuration source may use. The configuration file and the environment are applied as written. Only those two can change the list: the same key in an HTTP API body, or in JSON from etcd, Consul, or a Kubernetes scrape, is ignored and logged (`url_scheme_allow ignored from remote/API source`).
+
+The directive **replaces** the built-in list. To keep the defaults and add a scheme, repeat every default name and append the extra one.
+
+```
+url_scheme_allow http https tcp tls udp dtls icmp kmsg fastcgi postgresql mysql cassandra zookeeper resolver ws wss kafka grpc;
+```
+
+```json
+"url_scheme_allow": ["http", "https", "tcp", "unix"]
+```
+
+Names are matched without regard to case (`EXEC` and `exec` are the same entry). A JSON string is one scheme; a JSON array is the whole list. A token may be a bare name (`http`) or a URL (`http://…`); only the scheme is stored. A value that is neither an array nor a string leaves the current list in place. An empty array allows no schemes.
+
+### Default
+
+| On by default | Off by default |
+|---------------|----------------|
+| `http` `https` | `exec` |
+| `tcp` `tls` `udp` `dtls` `icmp` | `file` |
+| `kmsg` `fastcgi` | `unix` |
+| `postgresql` `mysql` `cassandra` `zookeeper` | `unixgram` |
+| `resolver` `ws` `wss` `kafka` `grpc` | |
+
+`grpcs` is a different scheme from `grpc` and stays off until it is listed.
+
+### Where a URL is checked
+
+| Source | What is checked |
+|--------|-----------------|
+| HTTP API (`/api/v1/`) | `aggregate` `url`; `action` `expr` when it contains `://`; `system.cadvisor` `docker` |
+| Consul and etcd configuration | the JSON document, under the same rules as the HTTP API |
+| Consul discovery | `alligator_url`, or the URL built as `{alligator_proto}://{host}:{port}{path}` |
+| Kubernetes pod annotations | the scrape URL alligator builds, `{proto}://{podIP}:{containerPort}{path}` |
+| `GET /probe` | the URL the probe module builds from its scheme and the `target` argument |
+
+A rejected URL is logged and skipped. The API body is `url scheme not allowed`. Look for `not in url_scheme_allow` or `url scheme not allowed` in the log.
+
+These keys are dropped on a remote source before any URL is considered: `url_scheme_allow`, `modules`, `probe`, `lang`, `puppeteer`, `chromecdp`, and the `system` path overrides `sysfs`, `procfs`, `rundir`, `usrdir`, `etcdir`. A probe **module** therefore has to be in the local file; a later `GET /probe` still checks the target URL against this list.
+
+### Unix sockets
+
+The scheme in front of `://` is checked first. When the authority is a Unix socket, `unix` or `unixgram` has to be on the list as well. `http://unix:/var/run/docker.sock:…` is allowed when the list contains both `http` and `unix`.
+
+| URL | List must contain |
+|-----|-------------------|
+| `http://127.0.0.1/metrics` | `http` |
+| `exec:///bin/true` | `exec` |
+| `file:///etc/passwd` | `file` |
+| `unix:///var/run/docker.sock` | `unix` |
+| `unixgram:///tmp/chrony.sock` | `unixgram` |
+| `http://unix:/var/run/docker.sock:/containers/json` | `http` and `unix` |
+| `https://unix:/var/run/docker.sock:…` | `https` and `unix` |
+| `tcp://unix:/var/run/app.sock` | `tcp` and `unix` |
+| `tls://unix:/var/run/app.sock` | `tls` and `unix` |
+| `udp://unix:/var/run/app.sock` | `udp` and `unix` |
+| `dtls://unix:/var/run/app.sock` | `dtls` and `unix` |
+| `fastcgi://unix:/run/php.sock` | `fastcgi` and `unix` |
+
+`scheme://unixgram:…` needs that scheme and `unixgram`.
+
+The cadvisor default socket URL is `http://unix:/var/run/docker.sock:/containers/json`. A local file may use it with the built-in list. The same object from the API, etcd, or Consul is rejected until the local list contains both `http` and `unix`.
+
+### Redirects
+
+An absolute `Location` on 301, 302, 307, and 308 is a separate check. It is accepted only for `http://` and `https://`. A `://unix:` or `://unixgram:` transport in that `Location` is rejected, including when `unix` is on this list. A relative `Location` (`/path`) stays on the current host.
+
+### Kubernetes annotations
+
+A pod annotation is not a free-form URL. Alligator builds `{proto}://{podIP}:{containerPort}{path}` and then checks that string against this list.
+
+| Annotation | Rule |
+|------------|------|
+| `alligator/<port>-proto` | `http` or `https`. `exec` is rejected as soon as the annotation is read. A value that contains `:` or `://` is rejected. |
+| `alligator/<port>-path` | Empty, or a path that starts with `/` and contains no `@`. The host stays the pod IP. |
+| `alligator/<port>-handler` | Any parser except `kubernetes_endpoint`, `kubernetes_ingress`, and `kubernetes_operator` (those inject an API token). |
+
+With the default list, `http` and `https` pass. See [kubernetes-operator.md](kubernetes-operator.md). The Helm chart leaves `config.entrypoint.api` off, so this list is not reachable from inside the cluster unless the chart is changed.
+
+### Docker socket from a remote source
+
+Name `unix` in the local file, together with every scheme that should stay allowed:
+
+```
+url_scheme_allow http https tcp tls udp dtls icmp kmsg fastcgi postgresql mysql cassandra zookeeper resolver ws wss kafka grpc unix;
+```
+
+A remote document can then set:
+
+```json
+{
+  "system": {
+    "cadvisor": {
+      "docker": "http://unix:/var/run/docker.sock:/containers/json"
+    }
+  }
+}
+```
+
+Leaving `http` out of that line removes `http`: the directive replaces the default list.
 
 ## Available log levels
 - off

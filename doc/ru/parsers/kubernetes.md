@@ -20,9 +20,11 @@ aggregate {
 ```
 alligator/scrape: 'true'
 alligator/<port-name>-handler: <parser>
-alligator/<port-name>-proto: http|https|tcp|...  (exec/file/unix/unixgram запрещены по умолчанию; URL должен пройти url_scheme_allow)
+alligator/<port-name>-proto: http|https
 alligator/<port-name>-path: /metrics
 ```
+
+`proto` — `http` или `https`. `exec` отклоняется. Scrape URL имеет вид `{proto}://{podIP}:{containerPort}{path}` и должен пройти [`url_scheme_allow`](../configuration.md#url_scheme_allow).
 
 См. [kubernetes-operator.md](../../kubernetes-operator.md) про DaemonSet, node-local mode и развёртывание через Helm.
 

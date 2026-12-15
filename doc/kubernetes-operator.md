@@ -29,7 +29,7 @@ metadata:
     alligator/http-path: "/metrics"
 ```
 
-`alligator/<port>-proto: exec` is rejected. Built scrape URLs must pass `url_scheme_allow` (default omits `exec`, `file`, `unix`, `unixgram`). The Helm chart leaves `config.entrypoint.api` **off** by default.
+`alligator/<port>-proto` is `http` or `https`. `exec` is rejected. The scrape URL alligator builds must pass [`url_scheme_allow`](configuration.md#url_scheme_allow). The Helm chart leaves `config.entrypoint.api` **off** by default.
 
 The label is mandatory: list/watch always sends `labelSelector=alligator.io/enabled=true`, so a pod that only has the `alligator/scrape` annotation is never returned by the API. Port annotations are still required.
 

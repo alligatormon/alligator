@@ -77,12 +77,115 @@
 | `workers` | Размер thread pool libuv (`auto` или число) |
 | `metrictree_hashfunc` | Хеш дерева метрик: `lookup3`, `murmur`, `crc32`, `XXH3` |
 | `process_shell` | Shell для process spawner (по умолчанию `/bin/sh`) |
-| `url_scheme_allow` | Схемы, разрешённые для **удалённых** источников конфигурации (HTTP API, etcd/consul configuration и discovery, scrape URL из Kubernetes-аннотаций). Локальный файл/env не фильтруется. По умолчанию все встроенные схемы **кроме** `exec`, `file`, `unix` и `unixgram`. URL с Unix-сокетом (`unix://…`, `unixgram://…` или `scheme://unix:…` / `scheme://unixgram:…`, например `http://unix:/var/run/docker.sock:…`) разрешён только если в списке есть `unix` или `unixgram` соответственно (одного `http` недостаточно). Plain: `url_scheme_allow http https tcp;`. JSON: `"url_scheme_allow": ["http","https","tcp"]`. Удалённые источники не могут изменить этот список. Scrape по аннотациям pod всегда идёт на IP pod и `containerPort`; `alligator/<port>-path` и `-proto` не могут подменить адрес. |
+| `url_scheme_allow` | Схемы, которые может использовать удалённый источник конфигурации. Локальный файл и env применяются как написаны. [Подробнее](#url_scheme_allow). |
 | `persistence` | `{ directory, period, promql }` — каталог, интервал сохранения метрик и необязательные PromQL-селекторы |
 
 `promql` — массив PromQL instant selectors (`"promql": ["metric_name{label=\"x\"}", "other_metric"]`). В plain-конфиге `promql` повторяется внутри блока `persistence`. Селектор может быть голым именем (`other_metric`), строкой в кавычках или без кавычек со скобками (`node_cpu_seconds_total{mode="idle"}`). Нет поля или пустой массив — в `metric_dump` пишутся все серии. Серия пишется, если совпала хотя бы с одним селектором. Неверные селекторы пропускаются; если неверны все, не пишется ничего.
 
 Синтаксис интервалов — в разделе [единицы времени](#available-units-for-time-data-in-configuration-file).
+
+## url_scheme_allow
+
+Общий для процесса список схем URL, которые может использовать **удалённый** источник конфигурации. Файл конфигурации и переменные окружения применяются как написаны. Только они меняют список: тот же ключ в теле HTTP API и в JSON из etcd, Consul или Kubernetes-scrape игнорируется и пишется в лог (`url_scheme_allow ignored from remote/API source`).
+
+Директива **заменяет** встроенный список. Чтобы оставить умолчания и добавить схему, перечислите все имена по умолчанию и допишите новое.
+
+```
+url_scheme_allow http https tcp tls udp dtls icmp kmsg fastcgi postgresql mysql cassandra zookeeper resolver ws wss kafka grpc;
+```
+
+```json
+"url_scheme_allow": ["http", "https", "tcp", "unix"]
+```
+
+Сравнение без учёта регистра (`EXEC` и `exec` — одна запись). JSON-строка — одна схема, JSON-массив — весь список. Токен может быть голым именем (`http`) или URL (`http://…`); сохраняется только схема. Значение, которое не массив и не строка, оставляет текущий список. Пустой массив не разрешает ни одной схемы.
+
+### По умолчанию
+
+| Включено | Выключено |
+|----------|-----------|
+| `http` `https` | `exec` |
+| `tcp` `tls` `udp` `dtls` `icmp` | `file` |
+| `kmsg` `fastcgi` | `unix` |
+| `postgresql` `mysql` `cassandra` `zookeeper` | `unixgram` |
+| `resolver` `ws` `wss` `kafka` `grpc` | |
+
+`grpcs` — отдельная схема, не `grpc`, и остаётся выключенной, пока её не перечислят.
+
+### Где проверяется URL
+
+| Источник | Что проверяется |
+|----------|-----------------|
+| HTTP API (`/api/v1/`) | `url` в `aggregate`; `expr` в `action`, если в нём есть `://`; `docker` в `system.cadvisor` |
+| Конфигурация Consul и etcd | JSON-документ по тем же правилам, что и HTTP API |
+| Consul discovery | `alligator_url` либо URL вида `{alligator_proto}://{host}:{port}{path}` |
+| Аннотации pod в Kubernetes | scrape URL, который собирает alligator: `{proto}://{podIP}:{containerPort}{path}` |
+| `GET /probe` | URL, который probe-модуль собирает из своей схемы и аргумента `target` |
+
+Отклонённый URL пишется в лог и пропускается. Тело ответа API — `url scheme not allowed`. В логе ищите `not in url_scheme_allow` или `url scheme not allowed`.
+
+С удалённого источника до проверки URL отбрасываются ключи: `url_scheme_allow`, `modules`, `probe`, `lang`, `puppeteer`, `chromecdp` и подмена путей `system` — `sysfs`, `procfs`, `rundir`, `usrdir`, `etcdir`. Описание probe-**модуля** поэтому лежит в локальном файле; последующий `GET /probe` всё равно сверяет target URL с этим списком.
+
+### Unix-сокеты
+
+Сначала проверяется схема перед `://`. Если authority — Unix-сокет, в списке дополнительно нужны `unix` или `unixgram`. `http://unix:/var/run/docker.sock:…` разрешён, когда в списке есть и `http`, и `unix`.
+
+| URL | В списке должны быть |
+|-----|----------------------|
+| `http://127.0.0.1/metrics` | `http` |
+| `exec:///bin/true` | `exec` |
+| `file:///etc/passwd` | `file` |
+| `unix:///var/run/docker.sock` | `unix` |
+| `unixgram:///tmp/chrony.sock` | `unixgram` |
+| `http://unix:/var/run/docker.sock:/containers/json` | `http` и `unix` |
+| `https://unix:/var/run/docker.sock:…` | `https` и `unix` |
+| `tcp://unix:/var/run/app.sock` | `tcp` и `unix` |
+| `tls://unix:/var/run/app.sock` | `tls` и `unix` |
+| `udp://unix:/var/run/app.sock` | `udp` и `unix` |
+| `dtls://unix:/var/run/app.sock` | `dtls` и `unix` |
+| `fastcgi://unix:/run/php.sock` | `fastcgi` и `unix` |
+
+`scheme://unixgram:…` требует эту схему и `unixgram`.
+
+URL сокета cadvisor по умолчанию — `http://unix:/var/run/docker.sock:/containers/json`. В локальном файле он работает со встроенным списком. Тот же объект из API, etcd или Consul отклоняется, пока в локальном списке не окажутся и `http`, и `unix`.
+
+### Редиректы
+
+Абсолютный `Location` на 301, 302, 307 и 308 проверяется отдельно. Принимаются только `http://` и `https://`. Транспорт `://unix:` или `://unixgram:` в таком `Location` отклоняется, в том числе когда `unix` есть в этом списке. Относительный `Location` (`/path`) остаётся на текущем хосте.
+
+### Аннотации Kubernetes
+
+Аннотация pod — не произвольный URL. Alligator собирает `{proto}://{podIP}:{containerPort}{path}` и сверяет эту строку со списком.
+
+| Аннотация | Правило |
+|-----------|---------|
+| `alligator/<port>-proto` | `http` или `https`. `exec` отклоняется сразу при чтении аннотации. Значение с `:` или `://` отклоняется. |
+| `alligator/<port>-path` | Пусто либо путь с `/` в начале и без `@`. Хост остаётся IP pod. |
+| `alligator/<port>-handler` | Любой parser, кроме `kubernetes_endpoint`, `kubernetes_ingress` и `kubernetes_operator` (они подставляют API-токен). |
+
+Со списком по умолчанию проходят `http` и `https`. См. [kubernetes-operator.md](kubernetes-operator.md). В Helm chart `config.entrypoint.api` выключен, поэтому из кластера этот список недоступен, пока chart не изменят.
+
+### Docker-сокет из удалённого источника
+
+Укажите `unix` в локальном файле вместе со всеми схемами, которые должны остаться разрешены:
+
+```
+url_scheme_allow http https tcp tls udp dtls icmp kmsg fastcgi postgresql mysql cassandra zookeeper resolver ws wss kafka grpc unix;
+```
+
+После этого удалённый документ может задать:
+
+```json
+{
+  "system": {
+    "cadvisor": {
+      "docker": "http://unix:/var/run/docker.sock:/containers/json"
+    }
+  }
+}
+```
+
+Если убрать из этой строки `http`, пропадёт и `http`: директива заменяет список по умолчанию.
 
 ## Доступные уровни логирования
 - off

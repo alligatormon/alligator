@@ -18,11 +18,11 @@ The first step enables the gathering of data from PODs where Alligator annotatio
 ```
 alligator/scrape: 'true'
 alligator/<port-name>-handler: <parser>
-alligator/<port-name>-proto: http|https|tcp|...
+alligator/<port-name>-proto: http|https
 alligator/<port-name>-path: /metrics
 ```
 
-`alligator/<port>-proto: exec` is rejected. Scrape URLs must also pass `url_scheme_allow` (default omits `exec`, `file`, `unix`, `unixgram`).
+`proto` is `http` or `https`. `exec` is rejected. The scrape URL is `{proto}://{podIP}:{containerPort}{path}` and must pass [`url_scheme_allow`](../configuration.md#url_scheme_allow).
 
 See [kubernetes-operator.md](../kubernetes-operator.md) for DaemonSet, node-local mode, and Helm deployment.
 
