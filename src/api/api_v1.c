@@ -901,6 +901,9 @@ static void http_api_v1_apply(string *response, http_reply_data* http_data, cons
 							carg->parser_handler =  &amtail_handler;
 						else if (!strcmp(str_handler, "vrl"))
 							carg->parser_handler =  &vrl_handler;
+						else if (!strcmp(str_handler, "prometheus") ||
+						         !strcmp(str_handler, "openmetrics"))
+							carg->parser_handler = NULL;
 						else
 							glog(L_FATAL, "unknown entrypoint handler '%s'; falling back to the default prometheus handler\n", str_handler);
 					}
