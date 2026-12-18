@@ -190,7 +190,13 @@ static void tcp_server_release_client(context_arg *carg)
 
 	aggregator_events_metric_add(srv_carg, carg, NULL, "tcp", "entrypoint", srv_carg->key);
 
-	if (!carg->body_read && carg->full_body && carg->parser_handler)
+	/* Raw TCP (StatsD/Graphite/etc.): body_read stays 0 because try_dispatch
+	 * only runs for HTTP. Default prometheus entrypoints keep parser_handler
+	 * NULL; multiparser then falls through to http_parser/plain_parser.
+	 * Do not require parser_handler here — that silently dropped push metrics
+	 * on 3.2.0. Still skip when entrypoint auth is configured so raw TCP
+	 * cannot bypass HTTP auth. */
+	if (!carg->body_read && carg->full_body)
 	{
 		if (http_entrypoint_auth_configured(carg))
 			carglog(carg, L_DEBUG, "tcp server: skip raw parser on close (auth configured) key=%s\n", carg->key);

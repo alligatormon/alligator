@@ -1,5 +1,15 @@
 Changelog
 
+## 3.2.1
+
+- **entrypoint / raw TCP push:** `tcp_server_release_client` again feeds non-HTTP
+  payloads (StatsD, Graphite, plain metrics) into `alligator_multiparser` when
+  the default prometheus handler is used (`parser_handler == NULL`). 3.2.0
+  required a non-NULL `parser_handler` on close, so TCP push to pushgateway-style
+  entrypoints was accepted on the socket but never parsed; `/metrics` kept
+  serving stale persisted series. Auth-configured entrypoints still skip the
+  raw close-path parse so TCP cannot bypass HTTP auth.
+
 ## 3.1.0
 
 - **system / firewall (nftables, BSD):** nftables set sizes `nfset_address_total` / `nfset_ports_total` → `nfset_addresses` / `nfset_ports` — they are GAUGEs, so the `_total` counter suffix was wrong. FreeBSD/macOS `firewall_works` → `firewall_up`, matching the `*_up` status convention. `firewall_bytes_total` / `firewall_packets_total` were already correct in both collectors.
