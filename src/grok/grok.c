@@ -380,6 +380,13 @@ static int print_named_group(const char *name, size_t name_len, int beg, int end
 		labels_hash_insert_nocache(ctx->splited_lbl_inherited, mname, key);
 	}
 
+	if (ctx->gn->is_none) {
+		metric_label_value_validator_normalizer(key, key_len);
+		metric_name_normalizer(mname, strlen(mname));
+		labels_hash_insert_nocache(ctx->lbl, mname, key);
+		goto done;
+	}
+
 	if (ctx->gn->value && !strcmp(mname, ctx->gn->value)) {
 		carglog(ctx->carg, L_TRACE, "\t>simple\n");
 		ctx->value_set = 1;
@@ -761,7 +768,9 @@ void grok_handler_callback(void *funcarg, void* arg)
 			print_named_group(name, strlen(name), ctx->ovector[2 * gnum], ctx->ovector[2 * gnum + 1], ctx);
 		}
 
-		/* Only emit metrics for fields that were actually captured on this line. */
+		/* Only emit metrics for fields that were actually captured on this line.
+		 * type none ships captures to log_channel_out and skips every series. */
+		if (!gn->is_none) {
 		if (ctx->le_names && ctx->le_values) {
 			for (uint64_t i = 0; i < ctx->le_names->l; ++i) {
 				alligator_ht *hash = labels_dup(ctx->lbl);
@@ -832,10 +841,13 @@ void grok_handler_callback(void *funcarg, void* arg)
 		} else if (!ctx->value_set)
 			ctx->value = 1;
 
+		{
 		char *pub_name = gn->name;
 		if (ctx->custom_name && ctx->metric_name[0])
 			pub_name = ctx->metric_name;
 		carglog(ctx->carg, L_TRACE, "add metric %s = %f\n", pub_name, ctx->value);
+		}
+		}
 
 		if (ctx->carg && ctx->carg->log_ch_out_n && ctx->lbl) {
 			json_t *doc = labels_to_json(ctx->lbl);
@@ -848,12 +860,32 @@ void grok_handler_callback(void *funcarg, void* arg)
 			}
 		}
 
+		if (gn->is_none) {
+			/* metric_add will not consume the label hash. */
+			if (!(ctx->carg && ctx->carg->log_ch_out_n) &&
+			    !__atomic_exchange_n(&gn->none_warned, 1, __ATOMIC_RELAXED)) {
+				const char *nm = gn->name ? gn->name : "";
+				if (ctx->carg)
+					carglog(ctx->carg, L_INFO,
+						"grok type none for '%s': no log_channel_out, match produces nothing\n", nm);
+				else
+					glog(L_INFO,
+						"grok type none for '%s': no log_channel_out, match produces nothing\n", nm);
+			}
+			if (ctx->lbl)
+				labels_hash_free(ctx->lbl);
+			ctx->lbl = NULL;
+		} else {
 		/* constant is last-value like gauge: sample is fixed, labels carry meaning. */
+		char *pub_name = gn->name;
+		if (ctx->custom_name && ctx->metric_name[0])
+			pub_name = ctx->metric_name;
 		if (gn->is_gauge || gn->is_constant)
 			metric_add(pub_name, ctx->lbl, &ctx->value, DATATYPE_DOUBLE, ctx->carg);
 		else
 			metric_update(pub_name, ctx->lbl, &ctx->value, DATATYPE_DOUBLE, ctx->carg);
 		ctx->lbl = NULL; /* consumed by metric_add / metric_update */
+		}
 	} else if (r != PCRE_ERROR_NOMATCH) {
 		carglog(ctx->carg, L_TRACE, "matching line ERROR: pcre_exec %d\n", r);
 	}

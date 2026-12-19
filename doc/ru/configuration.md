@@ -448,7 +448,8 @@ aggregate {
 Без вызова → no log в `log_channel_out` (metrics всё ещё work).
 
 **grok:** при successful match, если `log_channel_out` set, emit one flat JSON document
-с named captures плюс `message` (matched line). Metrics unchanged.
+с named captures плюс `message` (matched line). Metrics unchanged, кроме `type none`:
+документ уходит в канал, серии не создаются.
 
 `handler log` поддерживает только passthrough через `log_channel_raw`. Для rewritten fields
 нужен `handler grok` (или `mtail` / `vrl`) вместе с `log_channel_out`.

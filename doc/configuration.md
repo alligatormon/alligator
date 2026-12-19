@@ -449,7 +449,8 @@ Both sinks may be set at once (raw audit + structured). Prefer one for most case
 No call → no log to `log_channel_out` (metrics still work).
 
 **grok:** on successful match, if `log_channel_out` is set, emit one flat JSON document
-with named captures plus `message` (the matched line). Metrics are unchanged.
+with named captures plus `message` (the matched line). Metrics are unchanged, except
+`type none`, which emits the document and no series.
 
 `handler log` only supports passthrough via `log_channel_raw`. For rewritten fields you need
 `handler grok` (or `mtail` / `vrl`) together with `log_channel_out`.

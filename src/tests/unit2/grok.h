@@ -36,6 +36,7 @@ static void test_string_tokens_split_literal(void)
 
 void grok_generate_conf(void *funcarg, void* arg);
 static void test_grok_type_constant_push_and_handler(void);
+static void test_grok_type_none_push_and_handler(void);
 
 void test_grok_pcre_expand_and_match(void)
 {
@@ -197,6 +198,7 @@ void test_grok_pcre_expand_and_match(void)
 	}
 
 	test_grok_type_constant_push_and_handler();
+	test_grok_type_none_push_and_handler();
 }
 
 static void test_grok_type_constant_push_and_handler(void)
@@ -345,6 +347,134 @@ static void test_grok_type_constant_push_and_handler(void)
 	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, m->d == 42.0);
 
 	/* grok_stop frees current ac->grok and ac->grok_patterns. */
+	grok_stop();
+	ac->grok = saved_grok;
+	ac->grok_patterns = saved_patterns;
+}
+
+static void test_grok_type_none_push_and_handler(void)
+{
+	alligator_ht *saved_grok = ac->grok;
+	grok_pattern *saved_patterns = ac->grok_patterns;
+
+	ac->grok = alligator_ht_init(NULL);
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, ac->grok);
+
+	grok_pattern *gp = calloc(1, sizeof(*gp));
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, gp);
+	gp->nodes = calloc(1, sizeof(*gp->nodes));
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, gp->nodes);
+	gp->count = 0;
+	ac->grok_patterns = gp;
+
+	/* value is a capture name for counter/gauge; type none must ignore it. */
+	json_t *cfg = json_pack("{s:s,s:s,s:s,s:s,s:s}",
+		"key", "ut_none_key",
+		"name", "ut_none_metric",
+		"type", "none",
+		"value", "word",
+		"match", "(?<word>\\w+)");
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, cfg);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, grok_push(cfg));
+	json_decref(cfg);
+
+	grok_ds *gps = grok_get("ut_none_key");
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, gps);
+	grok_node *gn = grok_get_node(gps, "ut_none_metric");
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, gn);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, gn->is_none);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, gn->is_gauge);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, gn->is_constant);
+	assert_ptr_null(__FILE__, __FUNCTION__, __LINE__, gn->value);
+
+	json_t *dst = json_object();
+	grok_generate_conf(dst, gps);
+	json_t *arr = json_object_get(dst, "grok");
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, arr);
+	json_t *g0 = json_array_get(arr, 0);
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, g0);
+	assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "none",
+		json_string_value(json_object_get(g0, "type")));
+	assert_ptr_null(__FILE__, __FUNCTION__, __LINE__, json_object_get(g0, "value"));
+	json_decref(dst);
+	grok_put(gps);
+
+	insert_namespace("ut_grok_none_ns", 0, UINT64_MAX);
+	context_arg carg = {0};
+	carg.name = "ut_none_key";
+	carg.namespace = "ut_grok_none_ns";
+	const char *line = "something\n";
+	grok_handler((char *)line, strlen(line), &carg);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, carg.parser_status);
+
+	namespace_struct *ns = get_namespace("ut_grok_none_ns");
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, ns);
+	alligator_ht *hash = alligator_ht_init(NULL);
+	labels_hash_insert(hash, "word", "something");
+	labels_t *labels = labels_initiate(ns, hash, "ut_none_metric", NULL, ns, 0);
+	metric_node *m = metric_find(ns->metrictree, labels);
+	labels_head_free(labels);
+	assert_ptr_null(__FILE__, __FUNCTION__, __LINE__, m);
+
+	/* type none as creating rule must not register counter/gauge maps. */
+	json_t *cfg_nc = json_pack("{s:s,s:s,s:s,s:s,s:O}",
+		"key", "ut_none_cnt_key",
+		"name", "ut_none_cnt_rule",
+		"type", "none",
+		"match", "(?<word>\\w+)",
+		"counter", json_pack("[O]", json_pack("[s,s]", "ut_none_extra_cnt", "word")));
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, cfg_nc);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, grok_push(cfg_nc));
+	json_decref(cfg_nc);
+	gps = grok_get("ut_none_cnt_key");
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, gps);
+	assert_ptr_null(__FILE__, __FUNCTION__, __LINE__, gps->gmm_counter);
+	grok_put(gps);
+
+	/* Metrics key first (counter on `num`), then type none on same key. */
+	cfg = json_pack("{s:s,s:s,s:s,s:s,s:O}",
+		"key", "ut_shared_none_key",
+		"name", "ut_shared_num",
+		"value", "num",
+		"match", "(?<num>\\d+)",
+		"counter", json_pack("[O]", json_pack("[s,s]", "ut_shared_side_cnt", "num")));
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, cfg);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, grok_push(cfg));
+	json_decref(cfg);
+	gps = grok_get("ut_shared_none_key");
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, gps);
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, gps->gmm_counter);
+
+	json_t *cfg_none = json_pack("{s:s,s:s,s:s,s:s}",
+		"key", "ut_shared_none_key",
+		"name", "ut_shared_none",
+		"type", "none",
+		"match", "(?<word>\\w+)");
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, cfg_none);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, grok_push(cfg_none));
+	json_decref(cfg_none);
+
+	carg.name = "ut_shared_none_key";
+	const char *word_line = "hello\n";
+	grok_handler((char *)word_line, strlen(word_line), &carg);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, carg.parser_status);
+
+	hash = alligator_ht_init(NULL);
+	labels_hash_insert(hash, "word", "hello");
+	labels = labels_initiate(ns, hash, "ut_shared_none", NULL, ns, 0);
+	m = metric_find(ns->metrictree, labels);
+	labels_head_free(labels);
+	assert_ptr_null(__FILE__, __FUNCTION__, __LINE__, m);
+
+	hash = alligator_ht_init(NULL);
+	labels_hash_insert(hash, "num", "hello");
+	labels = labels_initiate(ns, hash, "ut_shared_side_cnt", NULL, ns, 0);
+	m = metric_find(ns->metrictree, labels);
+	labels_head_free(labels);
+	assert_ptr_null(__FILE__, __FUNCTION__, __LINE__, m);
+
+	grok_put(gps);
+
 	grok_stop();
 	ac->grok = saved_grok;
 	ac->grok_patterns = saved_patterns;

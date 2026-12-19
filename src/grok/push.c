@@ -8,6 +8,28 @@
 #include <strings.h>
 extern aconf *ac;
 
+static void grok_warn_none_ignores_metrics(json_t *grok, const char *name)
+{
+	static const char *keys[] = {
+		"counter", "gauge", "bucket", "quantiles",
+		"splited_counter", "splited_bucket", "splited_quantiles",
+		"splited_tags", "splited_inherit_tag",
+		NULL
+	};
+	for (size_t i = 0; keys[i]; i++) {
+		json_t *v = json_object_get(grok, keys[i]);
+		if (!v || json_is_null(v))
+			continue;
+		if (json_is_array(v) && !json_array_size(v))
+			continue;
+		if (json_is_object(v) && !json_object_size(v))
+			continue;
+		glog(L_INFO, "grok_push: type none for '%s' ignores metric directives (counter/gauge/bucket/quantiles/splited_*)\n",
+			name ? name : "");
+		return;
+	}
+}
+
 static void grok_set_separator(grok_ds *gps, json_t *jseparator)
 {
 	if (!gps || !jseparator || !json_is_string(jseparator))
@@ -370,6 +392,8 @@ int grok_push(json_t *grok) {
 		const char *t = json_string_value(jtype);
 		if (t && !strcasecmp(t, "gauge"))
 			gn->is_gauge = 1;
+		else if (t && !strcasecmp(t, "none"))
+			gn->is_none = 1;
 		else if (t && !strcasecmp(t, "constant")) {
 			gn->is_constant = 1;
 			gn->constant_value = 1.0;
@@ -406,8 +430,11 @@ int grok_push(json_t *grok) {
 		}
 	}
 	/* For counter/gauge, value names the capture field used as the sample.
-	 * For constant, value is the numeric literal (handled above). */
-	if (!gn->is_constant && jvalue && json_is_string(jvalue) && json_string_value(jvalue))
+	 * For constant, value is the numeric literal (handled above).
+	 * For none, value is ignored: captures are labels on the log document only. */
+	if (gn->is_none)
+		grok_warn_none_ignores_metrics(grok, name);
+	if (!gn->is_constant && !gn->is_none && jvalue && json_is_string(jvalue) && json_string_value(jvalue))
 		gn->value = strdup(json_string_value(jvalue));
 
 	/* Contexts are keyed by `key`, not metric `name` — multiple rules share one key.
@@ -427,7 +454,8 @@ int grok_push(json_t *grok) {
 		gps->key = strdup(key);
 		gps->refs = 0;
 		pthread_rwlock_init(&gps->lock, NULL);
-		grok_parse_multimetrics(gps, grok);
+		if (!gn->is_none)
+			grok_parse_multimetrics(gps, grok);
 		alligator_ht_insert(ac->grok, &(gps->node), gps, tommy_strhash_u32(0, gps->key));
 	}
 	__atomic_fetch_add(&gps->refs, 1, __ATOMIC_ACQ_REL);

@@ -2,6 +2,8 @@ Changelog
 
 ## 3.2.1
 
+- **grok:** `type none;` ships named captures to `log_channel_out` and emits no series (primary or `counter` / `gauge` / `bucket` / `quantiles` / `splited_*`). `name` stays the pattern id. Without `log_channel_out` a match produces nothing. mtail already skips `hidden` variables; see `doc/mtail/README.md`.
+
 - **entrypoint / raw TCP push:** `tcp_server_release_client` again feeds non-HTTP
   payloads (StatsD, Graphite, plain metrics) into `alligator_multiparser` when
   the default prometheus handler is used (`parser_handler == NULL`). 3.2.0

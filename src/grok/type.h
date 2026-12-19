@@ -41,6 +41,10 @@ typedef struct grok_node
 	uint8_t is_gauge;
 	/* Fixed numeric sample from config (`type constant`); labels still come from captures. */
 	uint8_t is_constant;
+	/* `type none`: captures go to log_channel_out only; no series are emitted. */
+	uint8_t is_none;
+	/* One-shot info when type none matches and log_channel_out is unset. */
+	uint8_t none_warned;
 	double constant_value;
 
 	tommy_node node;

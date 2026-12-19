@@ -591,6 +591,8 @@ void grok_node_generate_conf(void *funcarg, void* arg)
 		char vbuf[64];
 		snprintf(vbuf, sizeof(vbuf), "%.17g", gn->constant_value);
 		json_array_object_insert(ctx, "value", json_string(vbuf));
+	} else if (gn->is_none) {
+		json_array_object_insert(ctx, "type", json_string("none"));
 	} else {
 		if (gn->value)
 			json_array_object_insert(ctx, "value", json_string(gn->value));

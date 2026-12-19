@@ -60,6 +60,21 @@ counter lines_total
 
 `emit_log` sends a prepared string to `log_channel_out`. Without a call, only metrics are exported.
 
+## hidden (no metric export)
+
+`hidden` on a variable skips metric export. `const` is hidden by default. `text` is not exported. `emit_log` still runs, so a script can parse a line into a log document and produce no series:
+
+```
+hidden counter scratch
+
+/error=(?P<msg>.*)/ {
+  scratch++
+  emit_log($msg)
+}
+```
+
+A script with only `emit_log` and no `counter` / `gauge` / `histogram` also exports nothing.
+
 ## Thread Safety
 
 Each loaded mtail context has its own mutex.

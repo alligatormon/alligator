@@ -6799,12 +6799,13 @@ void test_config_plain_grok_mtail_chromecdp_blocks()
         "log_level debug; timeout 30s; }\n",
         "aggregate { grok file:///var/log/nginx-access.log name=nginx log_level=off; "
         "blackbox https://example.com threaded_loop_name=small; }\n",
-        "grok { key customword; name customword; type constant; value 1; match '%{WORD:word}'; }\n"
+        "grok { key customword; name customword; type constant; value 1; match '%{WORD:word}'; }\n",
+        "grok { key logonly; name logonly; type none; match '%{GREEDYDATA:message}'; }\n"
     };
-    const char *keys[] = { "grok", "mtail", "chromecdp", "aggregate", "grok" };
+    const char *keys[] = { "grok", "mtail", "chromecdp", "aggregate", "grok", "grok" };
 
     json_error_t error;
-    for (int f = 0; f < 5; f++) {
+    for (int f = 0; f < 6; f++) {
         string *s = string_new();
         string_cat(s, (char *)fragments[f], strlen(fragments[f]));
         char *json_s = config_plain_to_json(s);
@@ -6834,6 +6835,14 @@ void test_config_plain_grok_mtail_chromecdp_blocks()
                 json_string_value(json_object_get(g0, "type")));
             assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "1",
                 json_string_value(json_object_get(g0, "value")));
+        }
+        if (f == 5) {
+            json_t *g0 = json_array_get(child, 0);
+            assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, g0);
+            assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "none",
+                json_string_value(json_object_get(g0, "type")));
+            assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "logonly",
+                json_string_value(json_object_get(g0, "name")));
         }
         json_decref(part);
     }

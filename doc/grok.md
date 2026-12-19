@@ -32,7 +32,8 @@ templates (`client_ip`, not `client-ip`).
 ## log\_channel\_out (transformed logs)
 When the aggregate/entrypoint sets `log_channel_out` and a line **matches**, Alligator
 emits one **flat** JSON document to that channel: named captures plus `message`
-(the matched line). Metrics are still produced as usual (dual sink).
+(the matched line). Metrics are still produced as usual (dual sink), except
+`type none`, which ships the document and emits no series.
 This is an Alligator extension — not part of Elastic Grok itself.
 
 Requires `handler grok` on the entrypoint (not `handler log`). For a full UDP syslog →
@@ -58,8 +59,7 @@ Enables the calculation of quantiles using the metric values.
 Default: -\
 Plural: yes
 
-Adds additional metric counters for each log line. Values are **accumulated**
-(`metric_update`).
+Adds additional metric counters for each log line. Values are **accumulated**.
 
 Format:
 ```
@@ -92,6 +92,12 @@ Sets the primary metric (`name` / optional `value`) behaviour:
   (use with `value <number>;`, default `1`). Captures become labels only; the
   sample value is not taken from the log. Useful when labels matter more than
   the numeric value (info-style series).
+- `type none;` — do not emit the primary series or any `counter` / `gauge` /
+  `bucket` / `quantiles` / `splited_*` on this pattern. Named captures are
+  still written to `log_channel_out` when that channel is set. `name` stays
+  required: it identifies the pattern, not a metric. `value` is ignored.
+  Extra metric directives on the same block are ignored (logged once at load).
+  Without `log_channel_out`, a match produces nothing (logged once).
 
 ```
 grok {
@@ -113,6 +119,20 @@ grok {
 }
 ```
 
+```
+grok {
+  key app_syslog;
+  name app_syslog;
+  type none;
+  match '^<%{NONNEGINT:syslog_pri}>%{GREEDYDATA:body}$';
+}
+```
+
+Use a capture name other than `message` (e.g. `body` or `msg`) if you still
+want the emit path to add the full matched line as `message` when that field is
+absent. A capture named `message` becomes the document field and replaces the
+raw line.
+
 
 ## value
 Default: (counter/gauge: unset → primary sample defaults to `1`; constant: `1`)\
@@ -122,6 +142,7 @@ Meaning depends on `type`:
 
 - `counter` / `gauge` — name of the capture field used as the metric sample
 - `constant` — numeric literal written as the metric sample (string or number in JSON)
+- `none` — ignored
 
 
 ## splited_tags
