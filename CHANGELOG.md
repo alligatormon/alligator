@@ -1,6 +1,6 @@
 Changelog
 
-## 3.2.1
+## 3.3.0
 
 - **grok:** `type none;` ships named captures to `log_channel_out` and emits no series (primary or `counter` / `gauge` / `bucket` / `quantiles` / `splited_*`). `name` stays the pattern id. Without `log_channel_out` a match produces nothing. mtail already skips `hidden` variables; see `doc/mtail/README.md`.
 
