@@ -207,7 +207,7 @@ NVMe SMART (ioctl; times converted to seconds): `nvme_data_transferred_bytes_tot
 ## network
 Enables the monitoring of the network interfaces and sockets statistics.
 
-`socket_listening` includes alligator’s own listen sockets. For `udp://` aggregates without `bind_address`, the OS assigns ephemeral source ports, so cardinality can grow with every scrape. Prefer an explicit port (for example `bind_address=1112`); see [aggregate — bind_address](aggregate.md#bind_address). Listen accept-queue depth is `socket_receive_queue_length` / `socket_receive_queue_limit`.
+`socket_stat` includes alligator’s own listen sockets. For `udp://` aggregates without `bind_address`, the OS assigns ephemeral source ports, so cardinality can grow with every scrape. Prefer an explicit port (for example `bind_address=1112`); see [aggregate — bind_address](aggregate.md#bind_address). Listen accept-queue depth is `socket_receive_queue_length` / `socket_receive_queue_limit`.
 
 From `network` scrape:
 

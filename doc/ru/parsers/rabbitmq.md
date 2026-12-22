@@ -39,7 +39,7 @@ system {
 }
 
 query {
-    expr 'count by (src_port, process) (socket_listening{process="beam.smp", src_port="15672"})';
+    expr 'count by (src_port, process) (socket_stat{process="beam.smp", src_port="15672"})';
     make socket_match;
     datasource internal;
 }
