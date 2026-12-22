@@ -1806,6 +1806,129 @@ static json_t *plain_http_limit_block(config_parser_stat *wstokens, uint64_t *id
 	return one;
 }
 
+static int plain_otlp_traces_multi_key(const char *op)
+{
+	return op && (
+		!strcmp(op, "include_kind") ||
+		!strcmp(op, "exclude_kind") ||
+		!strcmp(op, "include_service") ||
+		!strcmp(op, "exclude_service") ||
+		!strcmp(op, "label") ||
+		!strcmp(op, "emit") ||
+		!strcmp(op, "exclude_attr") ||
+		!strcmp(op, "counter"));
+}
+
+static void plain_otlp_traces_add_values(json_t *obj, const char *key, config_parser_stat *wstokens, uint64_t *idx, uint64_t token_count)
+{
+	json_t *arr;
+	uint64_t i;
+
+	if (!obj || !key || !wstokens || !idx)
+		return;
+	arr = json_object_get(obj, key);
+	if (!arr || !json_is_array(arr))
+	{
+		arr = json_array();
+		json_object_set_new(obj, key, arr);
+	}
+	i = *idx;
+	for (; i < token_count; i++)
+	{
+		if (wstokens[i].argument && wstokens[i].token && wstokens[i].token->s)
+			json_array_append_new(arr, json_string(wstokens[i].token->s));
+		if (wstokens[i].semicolon || wstokens[i].end)
+			break;
+	}
+	*idx = i;
+}
+
+static json_t *plain_parse_otlp_traces_inner(config_parser_stat *wstokens, uint64_t *idx, uint64_t token_count)
+{
+	json_t *obj = json_object();
+	uint64_t i;
+
+	if (!wstokens || !idx)
+		return obj;
+	i = *idx;
+	for (; i < token_count; i++)
+	{
+		const char *op;
+
+		if (wstokens[i].end)
+		{
+			*idx = i;
+			return obj;
+		}
+		if (wstokens[i].start)
+			continue;
+		if (!wstokens[i].operator || !wstokens[i].token || !wstokens[i].token->s)
+			continue;
+		op = wstokens[i].token->s;
+		if (plain_otlp_traces_multi_key(op))
+		{
+			plain_otlp_traces_add_values(obj, op, wstokens, &i, token_count);
+			continue;
+		}
+		if (i + 1 < token_count && wstokens[i + 1].argument && wstokens[i + 1].token && wstokens[i + 1].token->s)
+		{
+			i++;
+			json_object_set_new(obj, op, json_string(wstokens[i].token->s));
+		}
+		if (wstokens[i].semicolon)
+			continue;
+	}
+	*idx = i ? i - 1 : *idx;
+	return obj;
+}
+
+static json_t *plain_parse_otlp_traces_block(config_parser_stat *wstokens, uint64_t *idx, uint64_t token_count)
+{
+	json_t *obj = json_object();
+	uint64_t i;
+
+	if (!wstokens || !idx)
+		return obj;
+	i = *idx;
+	for (; i < token_count; i++)
+	{
+		const char *op;
+
+		if (wstokens[i].end)
+		{
+			*idx = i;
+			return obj;
+		}
+		if (wstokens[i].start)
+			continue;
+		if ((!wstokens[i].operator && !wstokens[i].context) || !wstokens[i].token || !wstokens[i].token->s)
+			continue;
+		op = wstokens[i].token->s;
+		if (!strcmp(op, "metrics") || !strcmp(op, "logs"))
+		{
+			uint64_t j = i + 1;
+			json_t *nested = plain_parse_otlp_traces_inner(wstokens, &j, token_count);
+			json_object_set_new(obj, op, nested);
+			i = j;
+			continue;
+		}
+		if (!wstokens[i].operator)
+			continue;
+		if (plain_otlp_traces_multi_key(op))
+		{
+			plain_otlp_traces_add_values(obj, op, wstokens, &i, token_count);
+			continue;
+		}
+		if (i + 1 < token_count && wstokens[i + 1].argument && wstokens[i + 1].token && wstokens[i + 1].token->s)
+		{
+			i++;
+			json_object_set_new(obj, op, json_string(wstokens[i].token->s));
+		}
+	}
+	*idx = i ? i - 1 : *idx;
+	return obj;
+}
+
 char *build_json_from_tokens(config_parser_stat *wstokens, uint64_t token_count)
 {
 	json_t *root = json_object();
@@ -1884,6 +2007,7 @@ char *build_json_from_tokens(config_parser_stat *wstokens, uint64_t token_count)
 			json_t *grok_entrypoint = NULL;
 			json_t *mtail_entrypoint = NULL;
 			json_t *vrl_entrypoint = NULL;
+			json_t *otlp_traces_entrypoint = NULL;
 			json_t *namespace_entrypoint = NULL;
 			json_t *auth_entrypoint = NULL;
 			json_t *auth_header_entrypoint = NULL;
@@ -1907,7 +2031,7 @@ char *build_json_from_tokens(config_parser_stat *wstokens, uint64_t token_count)
 			context_json = json_object_get(root, wstokens[i].token->s);
 			if (!context_json)
 			{
-				if (!strcmp(wstokens[i].token->s, "aggregate") || !strcmp(wstokens[i].token->s, "x509") || !strcmp(wstokens[i].token->s, "mtail") || !strcmp(wstokens[i].token->s, "vrl") || !strcmp(wstokens[i].token->s, "entrypoint") || !strcmp(wstokens[i].token->s, "query") || !strcmp(wstokens[i].token->s, "grok") || !strcmp(wstokens[i].token->s, "action") || !strcmp(wstokens[i].token->s, "probe") || !strcmp(wstokens[i].token->s, "lang") || !strcmp(wstokens[i].token->s, "cluster") || !strcmp(wstokens[i].token->s, "instance") || !strcmp(wstokens[i].token->s, "resolver") || !strcmp(wstokens[i].token->s, "scheduler") || !strcmp(wstokens[i].token->s, "threaded_loop") || !strcmp(wstokens[i].token->s, "tls_certificate") || !strcmp(wstokens[i].token->s, "tls_key") || !strcmp(wstokens[i].token->s, "tls_ca") || !strcmp(wstokens[i].token->s, "namespace") || !strcmp(wstokens[i].token->s, "log_channel") || !strcmp(wstokens[i].token->s, "enrichment_table"))
+				if (!strcmp(wstokens[i].token->s, "aggregate") || !strcmp(wstokens[i].token->s, "x509") || !strcmp(wstokens[i].token->s, "mtail") || !strcmp(wstokens[i].token->s, "vrl") || !strcmp(wstokens[i].token->s, "entrypoint") || !strcmp(wstokens[i].token->s, "query") || !strcmp(wstokens[i].token->s, "grok") || !strcmp(wstokens[i].token->s, "action") || !strcmp(wstokens[i].token->s, "probe") || !strcmp(wstokens[i].token->s, "lang") || !strcmp(wstokens[i].token->s, "cluster") || !strcmp(wstokens[i].token->s, "instance") || !strcmp(wstokens[i].token->s, "resolver") || !strcmp(wstokens[i].token->s, "scheduler") || !strcmp(wstokens[i].token->s, "threaded_loop") || !strcmp(wstokens[i].token->s, "tls_certificate") || !strcmp(wstokens[i].token->s, "tls_key") || !strcmp(wstokens[i].token->s, "tls_ca") || !strcmp(wstokens[i].token->s, "namespace") || !strcmp(wstokens[i].token->s, "log_channel") || !strcmp(wstokens[i].token->s, "enrichment_table") || !strcmp(wstokens[i].token->s, "otlp_traces"))
 					context_json = json_array();
 				else
 					context_json = json_object();
@@ -1941,6 +2065,16 @@ char *build_json_from_tokens(config_parser_stat *wstokens, uint64_t token_count)
 					i = idx;
 					continue;
 				}
+			}
+			if (!strcmp(context_name, "otlp_traces"))
+			{
+				uint64_t idx = i;
+				json_t *parsed = plain_parse_otlp_traces_block(wstokens, &idx, token_count);
+
+				if (parsed)
+					json_array_object_insert(context_json, "", parsed);
+				i = idx;
+				continue;
 			}
 			if (!strcmp(context_name, "entrypoint"))
 			{
@@ -2535,6 +2669,15 @@ char *build_json_from_tokens(config_parser_stat *wstokens, uint64_t token_count)
 							++i;
 							vrl_entrypoint = json_string(wstokens[i].token->s);
 							json_array_object_insert(operator_json, "vrl", vrl_entrypoint);
+						}
+					}
+					else if (!strcmp(context_name, "entrypoint") && !strcmp(operator_name, "otlp_traces"))
+					{
+						if (!otlp_traces_entrypoint)
+						{
+							++i;
+							otlp_traces_entrypoint = json_string(wstokens[i].token->s);
+							json_array_object_insert(operator_json, "otlp_traces", otlp_traces_entrypoint);
 						}
 					}
 					else if (!strcmp(context_name, "entrypoint") && !strcmp(operator_name, "namespace"))

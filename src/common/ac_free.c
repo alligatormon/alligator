@@ -2,6 +2,7 @@
 #include "metric/metric_dump.h"
 #include "amtail/type.h"
 #include "vrl/type.h"
+#include "parsers/otlp_traces.h"
 #include "events/context_arg.h"
 #include "events/a_signal.h"
 #include "common/logs.h"
@@ -98,6 +99,7 @@ void main_free()
 	amtail_free();
 	vrl_enrich_tables_free();
 	vrl_engine_free();
+	otlp_traces_free_all();
 
 	signal_stop();
 

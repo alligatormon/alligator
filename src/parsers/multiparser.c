@@ -86,6 +86,10 @@ void do_http_post(char *buf, size_t len, string *response, http_reply_data* http
 	{
 		otlp_logs_ingest_handler(response, http_data, NULL, carg);
 	}
+	else if (!strncmp(http_data->uri, "/v1/traces", 10))
+	{
+		otlp_traces_ingest_handler(response, http_data, NULL, carg);
+	}
 	else if (!strncmp(http_data->uri, "/oplog", 6))
 	{
 		oplog_post_router(response, http_data, carg);
@@ -407,6 +411,18 @@ void do_http_get(char *buf, size_t len, string *response, http_reply_data* http_
 	else if (!strncmp(http_data->uri, "/sharedlock", 11))
 	{
 		sharedlock_get_router(response, http_data, carg);
+	}
+	else if (!strncmp(http_data->uri, "/v1/metrics", 11))
+	{
+		otlp_metrics_ingest_handler(response, http_data, NULL, carg);
+	}
+	else if (!strncmp(http_data->uri, "/v1/logs", 8))
+	{
+		otlp_logs_ingest_handler(response, http_data, NULL, carg);
+	}
+	else if (!strncmp(http_data->uri, "/v1/traces", 10))
+	{
+		otlp_traces_ingest_handler(response, http_data, NULL, carg);
 	}
 	else if (!strncmp(http_data->uri, "/resolver", 9))
 	{

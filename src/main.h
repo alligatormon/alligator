@@ -207,6 +207,7 @@ typedef struct aconf
 	tommy_list *uv_cache_fs;
 
 	alligator_ht* grok;
+	alligator_ht* otlp_traces;
 	string_tokens *grok_patterns_path;
 	/* Swapped with __atomic_exchange_n; readers use __atomic_load_n. */
 	grok_pattern *grok_patterns;

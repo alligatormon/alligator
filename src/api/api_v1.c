@@ -12,6 +12,7 @@
 #include "grok/type.h"
 #include "amtail/type.h"
 #include "vrl/type.h"
+#include "parsers/otlp_traces.h"
 #include "common/netlib.h"
 #include "probe/probe.h"
 #include "probe/grpc.h"
@@ -483,6 +484,22 @@ static void http_api_v1_apply(string *response, http_reply_data* http_data, cons
 					vrl_push(vrl);
 				}
 			}
+			if (!strcmp(key, "otlp_traces"))
+			{
+				uint64_t traces_size = json_array_size(value);
+				for (uint64_t i = 0; i < traces_size; i++)
+				{
+					json_t *tr = json_array_get(value, i);
+
+					if (method == HTTP_METHOD_DELETE)
+					{
+						otlp_traces_del(tr);
+						continue;
+					}
+
+					otlp_traces_push(tr);
+				}
+			}
 			if (!strcmp(key, "bpf"))
 			{
 				if (method == HTTP_METHOD_DELETE)
@@ -913,7 +930,7 @@ static void http_api_v1_apply(string *response, http_reply_data* http_data, cons
 					    carg->parser_handler != &grok_handler &&
 					    carg->parser_handler != &amtail_handler &&
 					    carg->parser_handler != &vrl_handler)
-						glog(L_WARN, "entrypoint %s: log_channel_out is set but handler is not grok/mtail/vrl (and not default prometheus for OTLP /v1/logs); transformed logs may not be emitted (use handler grok/vrl, OTLP /v1/logs, or log_channel_raw for passthrough)\n",
+						glog(L_WARN, "entrypoint %s: log_channel_out is set but handler is not grok/mtail/vrl (and not default prometheus for OTLP /v1/logs or /v1/traces); transformed logs may not be emitted (use handler grok/vrl, OTLP /v1/logs, /v1/traces, or log_channel_raw for passthrough)\n",
 						    carg->key ? carg->key : "?");
 
 					json_t *json_namespace = json_object_get(entrypoint, "namespace");
@@ -967,6 +984,11 @@ static void http_api_v1_apply(string *response, http_reply_data* http_data, cons
 					char *str_vrl = (char*)json_string_value(json_vrl);
 					if (str_vrl)
 						carg->name = strdup(str_vrl);
+
+					json_t *json_otlp_traces = json_object_get(entrypoint, "otlp_traces");
+					char *str_otlp_traces = (char*)json_string_value(json_otlp_traces);
+					if (str_otlp_traces)
+						carg->otlp_traces = strdup(str_otlp_traces);
 
 					carg->env = env_struct_parser(entrypoint);
 

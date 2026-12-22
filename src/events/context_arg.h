@@ -84,6 +84,7 @@ typedef struct amtail_variable amtail_variable;
 struct context_arg
 {
 	char *name;
+	char *otlp_traces;
 	struct sockaddr_in remote_addr;
 	struct sockaddr_storage ping_addr;
 	socklen_t ping_addr_len;

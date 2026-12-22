@@ -2,6 +2,8 @@ Changelog
 
 ## 3.3.0
 
+- **entrypoint / OTLP traces:** HTTP ingest of `POST /v1/traces` (JSON/protobuf) on `handler prometheus` is complete. Optional `otlp_traces` forwards the original payload to a Jaeger/OTLP HTTP URL, records RED counters plus a labeled duration histogram, and writes error span/event documents to `log_channel_out`. Each span is processed independently; log lines keep `trace_id`. OTLP/gRPC receive and gzip ingest are left for later. See `doc/metric-receive.md`.
+
 - **grok:** `type none;` ships named captures to `log_channel_out` and emits no series (primary or `counter` / `gauge` / `bucket` / `quantiles` / `splited_*`). `name` stays the pattern id. Without `log_channel_out` a match produces nothing. mtail already skips `hidden` variables; see `doc/mtail/README.md`.
 
 - **entrypoint / raw TCP push:** `tcp_server_release_client` again feeds non-HTTP

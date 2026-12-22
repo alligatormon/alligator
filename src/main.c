@@ -125,6 +125,7 @@ aconf* configuration()
 	ac->query_repeat = 10000;
 
 	ac->grok = alligator_ht_init(NULL);
+	ac->otlp_traces = alligator_ht_init(NULL);
 
 	ac->cluster_startup = 1500;
 	ac->cluster_reload = 10000;

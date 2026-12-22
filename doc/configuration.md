@@ -46,6 +46,7 @@ These blocks can appear in `/etc/alligator.conf` (plain) or JSON configuration:
 | `grok` | Register grok pattern sets |
 | `mtail` | Register mtail programs |
 | `vrl` | Register avrl programs (`dns_lookup` / `reverse_dns`, negative DNS cache) |
+| `otlp_traces` | OTLP `/v1/traces` policy: forward, RED metrics, error logs; see [metric-receive.md](metric-receive.md) |
 | `lang` | Load external language modules |
 | `probe` | Prometheus-style probe modules (`GET /probe`); see [probe.md](probe.md) |
 | `x509` | Monitor certificate files |

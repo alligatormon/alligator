@@ -46,6 +46,7 @@
 | `grok` | Регистрация grok pattern sets |
 | `mtail` | Регистрация mtail programs |
 | `vrl` | Регистрация avrl programs (`dns_lookup` / `reverse_dns`, negative DNS cache) |
+| `otlp_traces` | Политика OTLP `/v1/traces`: forward, RED-метрики, логи ошибок; см. [metric-receive.md](metric-receive.md) |
 | `lang` | Загрузка external language modules |
 | `probe` | Prometheus-style probe modules (`GET /probe`); см. [probe.md](probe.md) |
 | `x509` | Мониторинг certificate files |

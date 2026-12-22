@@ -22,6 +22,7 @@
 #include "amtail/type.h"
 #include "vrl/type.h"
 #include "grok/type.h"
+#include "parsers/otlp_traces.h"
 #include "parsers/multiparser.h"
 #include "main.h"
 #include "metric/metric_dump.h"
@@ -1603,6 +1604,9 @@ void entrypoints_generate_conf(void *funcarg, void* arg)
 		json_array_object_insert(ctx, "name", name);
 	}
 
+	if (carg->otlp_traces)
+		json_array_object_insert(ctx, "otlp_traces", json_string(carg->otlp_traces));
+
 	if (carg->parser_handler == &log_handler)
 		json_array_object_insert(ctx, "handler", json_string("log"));
 	else if (carg->parser_handler == &grok_handler)
@@ -2172,6 +2176,8 @@ json_t *config_get()
 		alligator_ht_foreach_arg(ac->enrichment_tables, vrl_enrich_generate_conf, dst);
 	if (ac->grok)
 		alligator_ht_foreach_arg(ac->grok, grok_generate_conf, dst);
+	if (ac->otlp_traces)
+		alligator_ht_foreach_arg(ac->otlp_traces, otlp_traces_generate_conf, dst);
 	system_pidfile_generate_conf(dst);
 	resolver_generate_conf(dst);
 

@@ -5094,6 +5094,8 @@ static void run_parser_suites(char **argv)
     api_test_postgresql_session_connect_metrics();
     api_test_session_io_metrics();
     api_test_otlp_logs_ingest();
+    api_test_otlp_traces_ingest();
+    api_test_otlp_traces_extras();
 }
 
 static void run_config_query_suites(char **argv)
@@ -5145,6 +5147,7 @@ static void run_config_query_suites(char **argv)
     system_test(argv[0]);
     bpf_test();
     test_config();
+    test_otlp_traces_config();
 }
 
 static metric_node *restore_edge_find(namespace_struct *ns, const char *id)

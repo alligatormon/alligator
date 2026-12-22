@@ -345,6 +345,7 @@ set(STATIC_FILES
 	parsers/elasticsearch.c
 	parsers/dynatrace.c
 	parsers/otlp.c
+	parsers/otlp_traces.c
 	parsers/nginx_upstream_check.c
 	parsers/nginx.c
 	parsers/fail2ban.c

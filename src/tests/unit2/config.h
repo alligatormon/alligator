@@ -45,6 +45,7 @@
 #include "x509/type.h"
 #include "cluster/type.h"
 #include "vrl/type.h"
+#include "parsers/otlp_traces.h"
 #include "puppeteer/puppeteer.h"
 #include "chromecdp/chromecdp.h"
 #include "api/api.h"
@@ -8736,4 +8737,85 @@ void test_config_system_ttl()
 	ac->system_carg->ttl = saved_ttl;
 	ac->ttl = saved_global_ttl;
 	ac->system_ttl_set = saved_system_ttl_set;
+}
+
+void test_otlp_traces_config()
+{
+	json_error_t error;
+	const char *frag =
+		"otlp_traces {\n"
+		"  name default;\n"
+		"  forward http://jaeger.example:4318/v1/traces;\n"
+		"  metrics {\n"
+		"    enable on;\n"
+		"    include_kind server client consumer producer;\n"
+		"    exclude_kind internal;\n"
+		"    label service.name;\n"
+		"    label span.name;\n"
+		"    label span.kind;\n"
+		"    label status.code;\n"
+		"    histogram traces_span_duration_seconds;\n"
+		"    counter traces_span_calls_total;\n"
+		"    counter traces_span_errors_total;\n"
+		"  }\n"
+		"  logs {\n"
+		"    enable on;\n"
+		"    emit span;\n"
+		"    emit event;\n"
+		"    when error;\n"
+		"    slow 500ms;\n"
+		"    exclude_attr db.statement;\n"
+		"  }\n"
+		"}\n"
+		"entrypoint {\n"
+		"  handler prometheus;\n"
+		"  tcp 4318;\n"
+		"  otlp_traces default;\n"
+		"}\n";
+	string *s = string_new();
+	char *json_s;
+	json_t *part, *arr, *one, *metrics, *logs, *root, *eps, *ep;
+	otlp_traces_node *n;
+
+	string_cat(s, (char *)frag, strlen(frag));
+	json_s = config_plain_to_json(s);
+	string_free(s);
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, json_s);
+	part = json_loads(json_s, 0, &error);
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, part);
+	arr = json_object_get(part, "otlp_traces");
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, arr);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, json_array_size(arr) >= 1);
+	one = json_array_get(arr, 0);
+	assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "default", json_string_value(json_object_get(one, "name")));
+	assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "http://jaeger.example:4318/v1/traces",
+		json_string_value(json_object_get(one, "forward")));
+	metrics = json_object_get(one, "metrics");
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, metrics);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, json_array_size(json_object_get(metrics, "label")) >= 4);
+	logs = json_object_get(one, "logs");
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, logs);
+	assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "error", json_string_value(json_object_get(logs, "when")));
+	eps = json_object_get(part, "entrypoint");
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, eps);
+	ep = json_array_get(eps, 0);
+	assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "default", json_string_value(json_object_get(ep, "otlp_traces")));
+	json_decref(part);
+
+	http_api_v1(NULL, NULL, json_s);
+	free(json_s);
+	n = otlp_traces_get("default");
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, n);
+	assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "http://jaeger.example:4318/v1/traces", n->forward);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, n->metrics_enable);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, n->logs_when_error);
+
+	root = config_get();
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, root);
+	arr = json_object_get(root, "otlp_traces");
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, arr);
+	one = json_array_get(arr, 0);
+	assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "on",
+		json_string_value(json_object_get(one, "forward_enable")));
+	json_decref(root);
 }

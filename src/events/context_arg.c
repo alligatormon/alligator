@@ -21,6 +21,7 @@
 #include "external/amtail/variables.h"
 #include "vrl/type.h"
 extern aconf *ac;
+void otlp_traces_forward_oneshot_data_free(void *data);
 
 context_arg *carg_copy(context_arg *src)
 {
@@ -142,6 +143,9 @@ context_arg *carg_copy(context_arg *src)
 
 	if (src->name)
 		carg->name = strdup(src->name);
+
+	if (src->otlp_traces)
+		carg->otlp_traces = strdup(src->otlp_traces);
 
 	if (src->url)
 		carg->url = strdup(src->url);
@@ -453,7 +457,11 @@ void carg_free(context_arg *carg)
 		free(carg->mesg);
 
 	if (carg->data_allocated) {
-		free(carg->data);
+		if (carg->data) {
+			if (carg->parser_name && !strcmp(carg->parser_name, "otlp_traces_forward"))
+				otlp_traces_forward_oneshot_data_free(carg->data);
+			free(carg->data);
+		}
 		carg->data = NULL;
 		carg->data_allocated = 0;
 	}
@@ -484,6 +492,9 @@ void carg_free(context_arg *carg)
 
 	if (carg->name)
 		free(carg->name);
+
+	if (carg->otlp_traces)
+		free(carg->otlp_traces);
 
 	if (carg->lang)
 		free(carg->lang);
@@ -1047,6 +1058,11 @@ context_arg* context_arg_json_fill(json_t *root, host_aggregator_info *hi, void 
 	char *str_mtail = (char*)json_string_value(json_mtail);
 	if (str_mtail && !carg->name)
 		carg->name = strdup(str_mtail);
+
+	json_t *json_otlp_traces = json_object_get(root, "otlp_traces");
+	char *str_otlp_traces = (char*)json_string_value(json_otlp_traces);
+	if (str_otlp_traces)
+		carg->otlp_traces = strdup(str_otlp_traces);
 
 	json_t *json_lang = json_object_get(root, "lang");
 	char *str_lang = (char*)json_string_value(json_lang);

@@ -17,7 +17,7 @@ Entrypoint functionality includes:
 - Alligator API
 - Replication log for [cluster](https://github.com/alligatormon/alligator/blob/master/doc/cluster.md) configuration.
 
-Walkthrough for StatsD, Graphite, OTLP `/v1/metrics` and `/v1/logs`, blackbox `/probe`, cluster gauges, auth, and `metric_filter`: [receiving metrics](metric-receive.md).
+Walkthrough for StatsD, Graphite, OTLP `/v1/metrics`, `/v1/logs`, and `/v1/traces`, blackbox `/probe`, cluster gauges, auth, and `metric_filter`: [receiving metrics](metric-receive.md).
 
 Full explain
 ```
@@ -76,6 +76,7 @@ entrypoint {
     tls_revocation_mode [soft|hard];
     tls_ocsp_fetch [background|inline];
     handler <handler>;
+    otlp_traces <name>;
     pingloop <number>;
     metric_aggregation [off|count]; # for counting histograms and counter datatypes as aggregation gateway
     format [openmetrics|prometheus]; # metrics exposition format for prometheus handler (default: openmetrics)

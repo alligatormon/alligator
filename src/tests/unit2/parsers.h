@@ -21,6 +21,9 @@
 #include "parsers/mongodb_wire_bson.h"
 #include "parsers/kafka.h"
 #include "parsers/postgresql.h"
+#include "parsers/otlp_traces.h"
+#include <uv.h>
+#include "main.h"
 #include "events/metrics.h"
 #include "events/kafka_consumer.h"
 #include "resolver/dns.h"
@@ -69,6 +72,7 @@ string* powerdns_mesg(host_aggregator_info *hi, void *arg, void *env, void *prox
 string* nginx_mesg(host_aggregator_info *hi, void *arg, void *env, void *proxy_settings);
 void dynatrace_metrics_ingest_handler(string *response, http_reply_data *http_data, const char *configbody, context_arg *carg);
 void otlp_logs_ingest_handler(string *response, http_reply_data *http_data, const char *configbody, context_arg *carg);
+void otlp_traces_ingest_handler(string *response, http_reply_data *http_data, const char *configbody, context_arg *carg);
 void dynatrace_response_catch(char *metrics, size_t size, context_arg *carg);
 void redis_query(char *metrics, size_t size, context_arg *carg);
 void redis_handler(char *metrics, size_t size, context_arg *carg);
@@ -5989,4 +5993,312 @@ void api_test_otlp_logs_ingest()
 		"alligator_otlp_logs_requests_total", 1);
 
 	unlink(path);
+}
+
+void api_test_otlp_traces_ingest()
+{
+	const char *path = "/tmp/alligator-ut2-otlp-traces.out";
+	const char *payload =
+		"{\"resourceSpans\":[{\"resource\":{\"attributes\":["
+		"{\"key\":\"service.name\",\"value\":{\"stringValue\":\"checkout\"}}]},"
+		"\"scopeSpans\":[{\"spans\":[{"
+		"\"traceId\":\"4bf92f3577b34da6a3ce929d0e0e4736\","
+		"\"spanId\":\"00f067aa0ba902b7\","
+		"\"name\":\"POST /checkout\","
+		"\"kind\":2,"
+		"\"startTimeUnixNano\":\"1700000000000000000\","
+		"\"endTimeUnixNano\":\"1700000000120000000\","
+		"\"attributes\":["
+		"{\"key\":\"http.route\",\"value\":{\"stringValue\":\"/checkout\"}},"
+		"{\"key\":\"http.request.method\",\"value\":{\"stringValue\":\"POST\"}},"
+		"{\"key\":\"db.statement\",\"value\":{\"stringValue\":\"SELECT secret\"}}"
+		"],"
+		"\"events\":[{\"timeUnixNano\":\"1700000000100000000\",\"name\":\"exception\","
+		"\"attributes\":[{\"key\":\"exception.message\",\"value\":{\"stringValue\":\"boom\"}}]}],"
+		"\"status\":{\"code\":2,\"message\":\"checkout failed\"}"
+		"},{"
+		"\"traceId\":\"4bf92f3577b34da6a3ce929d0e0e4736\","
+		"\"spanId\":\"00f067aa0ba902b8\","
+		"\"parentSpanId\":\"00f067aa0ba902b7\","
+		"\"name\":\"SELECT payments\","
+		"\"kind\":1,"
+		"\"startTimeUnixNano\":\"1700000000000000000\","
+		"\"endTimeUnixNano\":\"1700000000070000000\","
+		"\"status\":{\"code\":2,\"message\":\"db failed\"}"
+		"}]}]}]}";
+	log_channel *ch;
+	context_arg carg = {0};
+	log_channel *out[1];
+	http_reply_data hd = {0};
+	string *resp;
+	char buf[4096];
+	FILE *f;
+	size_t n;
+
+	unlink(path);
+	ch = log_channel_upsert("ut-otlp-traces", "file:///tmp/alligator-ut2-otlp-traces.out",
+		-1, 0, NULL, LOG_FORMAT_JSON, NULL);
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, ch);
+	out[0] = ch;
+	carg.log_ch_out = out;
+	carg.log_ch_out_n = 1;
+
+	hd.method = HTTP_METHOD_POST;
+	hd.uri = "/v1/traces";
+	hd.body = (char *)payload;
+	hd.body_size = strlen(payload);
+
+	resp = string_init(1024);
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, resp);
+	otlp_traces_ingest_handler(resp, &hd, NULL, &carg);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(resp->s, "202") != NULL);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(resp->s, "\"linesOk\":2") != NULL);
+	string_free(resp);
+
+	if (ch->socket > 2)
+		close(ch->socket);
+
+	f = fopen(path, "r");
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, f);
+	n = fread(buf, 1, sizeof(buf) - 1, f);
+	fclose(f);
+	buf[n] = '\0';
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(buf, "checkout failed") != NULL);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(buf, "\"span_name\":\"POST /checkout\"") != NULL);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(buf, "4bf92f3577b34da6a3ce929d0e0e4736") != NULL);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(buf, "\"event_name\":\"exception\"") != NULL);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(buf, "SELECT secret") == NULL);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, strstr(buf, "db failed") != NULL);
+
+	metric_test_run(CMP_EQUAL,
+		"traces_span_calls_total{service.name=\"checkout\",span.name=\"POST /checkout\",span.kind=\"server\",status.code=\"ERROR\"}",
+		"traces_span_calls_total", 1);
+	metric_test_run(CMP_EQUAL,
+		"traces_span_errors_total{service.name=\"checkout\",span.name=\"POST /checkout\",span.kind=\"server\",status.code=\"ERROR\"}",
+		"traces_span_errors_total", 1);
+	metric_test_run(CMP_EQUAL,
+		"traces_span_duration_seconds_count{service.name=\"checkout\",span.name=\"POST /checkout\",span.kind=\"server\",status.code=\"ERROR\"}",
+		"traces_span_duration_seconds_count", 1);
+	metric_test_run(CMP_EQUAL,
+		"alligator_otlp_traces_spans_total{result=\"ok\"}",
+		"alligator_otlp_traces_spans_total", 2);
+	metric_test_run(CMP_EQUAL,
+		"alligator_otlp_traces_requests_total{status=\"202\"}",
+		"alligator_otlp_traces_requests_total", 1);
+
+	{
+		string *kv = string_init(64);
+		string *any = string_init(32);
+		string *res = string_init(64);
+		string *span = string_init(128);
+		string *scope = string_init(160);
+		string *rs = string_init(256);
+		string *req = string_init(280);
+		uint8_t trace_id[16] = {0x4b,0xf9,0x2f,0x35,0x77,0xb3,0x4d,0xa6,0xa3,0xce,0x92,0x9d,0x0e,0x0e,0x47,0x36};
+		uint8_t span_id[8] = {0x00,0xf0,0x67,0xaa,0x0b,0xa9,0x02,0xb7};
+		uint64_t start = 1700000000000000000ULL;
+		uint64_t end = 1700000000120000000ULL;
+
+		pbwire_write_tag(any, 1, 2);
+		pbwire_write_len(any, "checkout", 8);
+		pbwire_write_tag(kv, 1, 2);
+		pbwire_write_len(kv, "service.name", 12);
+		pbwire_write_field_lenmsg(kv, 2, any);
+		pbwire_write_field_lenmsg(res, 1, kv);
+
+		pbwire_write_tag(span, 1, 2);
+		pbwire_write_len(span, (char *)trace_id, 16);
+		pbwire_write_tag(span, 2, 2);
+		pbwire_write_len(span, (char *)span_id, 8);
+		pbwire_write_tag(span, 5, 2);
+		pbwire_write_len(span, "POST /checkout", 14);
+		pbwire_write_tag(span, 6, 0);
+		pbwire_write_varint(span, 2);
+		pbwire_write_field_fixed64(span, 7, start);
+		pbwire_write_field_fixed64(span, 8, end);
+		{
+			string *st = string_init(16);
+			pbwire_write_tag(st, 3, 0);
+			pbwire_write_varint(st, 2);
+			pbwire_write_field_lenmsg(span, 15, st);
+			string_free(st);
+		}
+		pbwire_write_field_lenmsg(scope, 2, span);
+		pbwire_write_field_lenmsg(rs, 1, res);
+		pbwire_write_field_lenmsg(rs, 2, scope);
+		pbwire_write_field_lenmsg(req, 1, rs);
+
+		hd.method = HTTP_METHOD_POST;
+		hd.body = req->s;
+		hd.body_size = req->l;
+		hd.headers = "Content-Type: application/x-protobuf\r\n";
+		resp = string_init(256);
+		otlp_traces_ingest_handler(resp, &hd, NULL, &carg);
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(resp->s, "202") != NULL);
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(resp->s, "\"linesOk\":1") != NULL);
+		string_free(resp);
+		{
+			FILE *pf = fopen(path, "r");
+			char pbuf[4096];
+			size_t pn = 0;
+
+			assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, pf);
+			pn = fread(pbuf, 1, sizeof(pbuf) - 1, pf);
+			fclose(pf);
+			pbuf[pn] = '\0';
+			assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+				strstr(pbuf, "4bf92f3577b34da6a3ce929d0e0e4736") != NULL);
+		}
+		metric_test_run(CMP_EQUAL,
+			"traces_span_calls_total{service.name=\"checkout\",span.name=\"POST /checkout\",span.kind=\"server\",status.code=\"ERROR\"}",
+			"traces_span_calls_total", 2);
+
+		string_free(kv);
+		string_free(any);
+		string_free(res);
+		string_free(span);
+		string_free(scope);
+		string_free(rs);
+		string_free(req);
+		hd.headers = NULL;
+		hd.body = (char *)payload;
+		hd.body_size = strlen(payload);
+	}
+
+	resp = string_init(256);
+	hd.method = HTTP_METHOD_POST;
+	hd.headers = "Content-Encoding: gzip\r\n";
+	otlp_traces_ingest_handler(resp, &hd, NULL, &carg);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(resp->s, "415") != NULL);
+	string_free(resp);
+	hd.headers = NULL;
+
+	resp = string_init(256);
+	hd.method = HTTP_METHOD_GET;
+	otlp_traces_ingest_handler(resp, &hd, NULL, &carg);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(resp->s, "405") != NULL);
+	string_free(resp);
+
+	resp = string_init(256);
+	hd.method = HTTP_METHOD_POST;
+	hd.body = "not-otlp";
+	hd.body_size = 8;
+	otlp_traces_ingest_handler(resp, &hd, NULL, &carg);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(resp->s, "400") != NULL);
+	string_free(resp);
+
+	unlink(path);
+}
+
+void do_http_get(char *buf, size_t len, string *response, http_reply_data* http_data, context_arg *carg);
+
+static void otlp_traces_test_drain_forwards(void)
+{
+	int i;
+
+	if (!ac || !ac->loop)
+		return;
+	for (i = 0; i < 500; i++) {
+		if (!otlp_traces_forward_inflight_get())
+			break;
+		uv_run(ac->loop, UV_RUN_NOWAIT);
+		usleep(2000);
+	}
+}
+
+void api_test_otlp_traces_extras()
+{
+	context_arg carg = {0};
+	http_reply_data hd = {0};
+	string *resp;
+	uint64_t seq_before;
+	uint64_t seq_after;
+	json_t *cfg;
+
+	resp = string_init(256);
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, resp);
+	hd.method = HTTP_METHOD_GET;
+	hd.uri = "/v1/traces";
+	do_http_get(NULL, 0, resp, &hd, &carg);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(resp->s, "405") != NULL);
+	string_free(resp);
+
+	resp = string_init(256);
+	hd.method = HTTP_METHOD_POST;
+	hd.body = "{\"notResourceSpans\":true}";
+	hd.body_size = strlen(hd.body);
+	otlp_traces_ingest_handler(resp, &hd, NULL, &carg);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(resp->s, "400") != NULL);
+	string_free(resp);
+
+	cfg = json_pack("{s:s,s:s,s:{s:s,s:s}}",
+		"name", "fwd-seq-test",
+		"forward", "http://127.0.0.1:9/v1/traces",
+		"metrics", "enable", "off",
+		"logs", "enable", "off");
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, cfg);
+	otlp_traces_push(cfg);
+	json_decref(cfg);
+	carg.otlp_traces = "fwd-seq-test";
+	hd.method = HTTP_METHOD_POST;
+	hd.body = "{\"resourceSpans\":[]}";
+	hd.body_size = strlen(hd.body);
+	seq_before = otlp_traces_forward_seq_get();
+	resp = string_init(256);
+	otlp_traces_ingest_handler(resp, &hd, NULL, &carg);
+	string_free(resp);
+	seq_after = otlp_traces_forward_seq_get();
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, (int)(seq_after - seq_before));
+	otlp_traces_test_drain_forwards();
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, (int)otlp_traces_forward_inflight_get());
+	otlp_traces_del(json_pack("{s:s}", "name", "fwd-seq-test"));
+
+	cfg = json_pack("{s:s,s:s,s:s,s:{s:s},s:{s:s}}",
+		"name", "fwd-dns-fail",
+		"forward", "http://otlp-traces-fwd-dns-fail.invalid/v1/traces",
+		"forward_enable", "on",
+		"metrics", "enable", "off",
+		"logs", "enable", "off");
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, cfg);
+	otlp_traces_push(cfg);
+	json_decref(cfg);
+	carg.otlp_traces = "fwd-dns-fail";
+	hd.body = "{\"resourceSpans\":[]}";
+	hd.body_size = strlen(hd.body);
+	resp = string_init(256);
+	otlp_traces_ingest_handler(resp, &hd, NULL, &carg);
+	string_free(resp);
+	otlp_traces_test_drain_forwards();
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, (int)otlp_traces_forward_inflight_get());
+	otlp_traces_del(json_pack("{s:s}", "name", "fwd-dns-fail"));
+
+	cfg = json_pack("{s:s,s:s,s:s,s:{s:s},s:{s:s}}",
+		"name", "fwd-redact",
+		"forward", "http://user:secret-pass@example.org/v1/traces",
+		"forward_enable", "off",
+		"metrics", "enable", "off",
+		"logs", "enable", "off");
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, cfg);
+	otlp_traces_push(cfg);
+	json_decref(cfg);
+	{
+		json_t *conf = json_object();
+		otlp_traces_node *node = otlp_traces_get("fwd-redact");
+		json_t *arr;
+		json_t *entry;
+		const char *fwd;
+
+		assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, node);
+		otlp_traces_generate_conf(conf, node);
+		arr = json_object_get(conf, "otlp_traces");
+		assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, arr);
+		entry = json_array_get(arr, 0);
+		assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, entry);
+		fwd = json_string_value(json_object_get(entry, "forward"));
+		assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, fwd);
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(fwd, "secret-pass") == NULL);
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(fwd, "*******") != NULL);
+		json_decref(conf);
+	}
+	otlp_traces_del(json_pack("{s:s}", "name", "fwd-redact"));
 }

@@ -157,7 +157,7 @@ A successful ingest returns `202` with `{"linesOk":N,"linesInvalid":M}`. Non-`PO
 
 `metric_filter`, `add_label`, and `metricstransform` apply on this path the same way as on StatsD / Pushgateway. Auth on the entrypoint covers `/v1/metrics` like other HTTP pushes.
 
-Limits relative to a full OpenTelemetry Collector for **metrics**: **HTTP only** (no OTLP/gRPC receive on `:4317`), and no `/v1/traces`. To **send** metrics out as OTLP, use an [action](action.md) with `serializer otlp`, `otlp_protobuf`, or `otlp_grpc`.
+Limits relative to a full OpenTelemetry Collector for **metrics**: **HTTP only** (no OTLP/gRPC receive on `:4317`). To **send** metrics out as OTLP, use an [action](action.md) with `serializer otlp`, `otlp_protobuf`, or `otlp_grpc`.
 
 ## OTLP logs
 
@@ -195,7 +195,106 @@ Hard caps per request: 10000 `logRecords`, 128 attributes per record. Mapped fie
 
 Response shape matches metrics: `202` + `{"linesOk":N,"linesInvalid":M}`; any invalid record → `400` with the same counters. Counters: `alligator_otlp_logs_records_total{result}`, `alligator_otlp_logs_requests_total{status}`.
 
-No `/v1/traces` and no OTLP/gRPC receive on `:4317`.
+No OTLP/gRPC receive on `:4317`. Gzip-compressed ingest bodies are not accepted.
+
+## OTLP traces
+
+OTLP traces are accepted on the same `handler prometheus` HTTP entrypoint at `POST /v1/traces` (JSON or protobuf, same Content-Type rules as `/v1/metrics`). HTTP ingest of metrics, logs, and traces is complete. OTLP/gRPC receive on `:4317` and gzip ingest are left for later.
+
+Each span is processed independently. Log lines keep `trace_id`, so a log store can group them; a waterfall is drawn by Jaeger or Tempo after `forward`. Tail sampling and a service graph stay with those backends:
+
+- **Forward.** If `otlp_traces { forward <url>; forward_enable on; }` is set, the original request bytes and `Content-Type` are queued to that Jaeger / OTLP HTTP URL (async HTTP oneshots). The ingest handler does not wait for the backend. Local metric/log filters do not change the forwarded payload. Up to **64** forwards may be in flight at once; additional payloads are dropped (`alligator_otlp_traces_forward_total{result="drop"}`). Each forward uses its own aggregator key (monotonic id), so concurrent posts to the same URL are not collapsed. URL `user:pass@host` is sent as HTTP Basic auth to the backend (not logged). Forward TLS uses default client verification for the Jaeger host; entrypoint **server** TLS cert/key/CA are not reused as outbound client material. Set `forward_enable off` to keep the URL in config but stop forwarding after reload (`/conf` round-trip includes `forward_enable`).
+- **Metrics.** RED counters plus a duration histogram, with a tight label allowlist. Default labels: `service.name`, `span.name`, `span.kind`, `status.code`. `trace_id`, `span_id`, `db.statement`, `url.full`, and user ids are never metric labels. Default kinds: `server`, `client`, `consumer`, `producer`. `internal` is excluded unless you list it in `include_kind`.
+- **Logs.** One JSON document per span and per span event on `log_channel_out`, default **errors only**. Every line carries `trace_id`. Optional entrypoint `vrl` remaps the document the same way as `/v1/logs`. Default excluded attributes: `db.statement`, `http.request.header.authorization`.
+
+```
+otlp_traces {
+    name default;
+    forward http://jaeger.example:4318/v1/traces;
+    metrics {
+        enable on;
+        include_kind server client consumer producer;
+        exclude_kind internal;
+        include_service checkout payments;
+        min_duration 0;
+        label service.name;
+        label span.name;
+        label span.kind;
+        label status.code;
+        label http.route;
+        label http.request.method;
+        label http.response.status_code;
+        label db.system;
+        histogram traces_span_duration_seconds;
+        counter traces_span_calls_total;
+        counter traces_span_errors_total;
+    }
+    logs {
+        enable on;
+        emit span;
+        emit event;
+        when error;
+        slow 500ms;
+        include_service checkout payments;
+        exclude_attr db.statement;
+        exclude_attr http.request.header.authorization;
+    }
+}
+
+log_channel {
+    name traces-logs;
+    dest "http://writer:secret@logs.example.com:9200/traces-logs/_bulk";
+    log_format elastic;
+}
+
+entrypoint {
+    handler prometheus;
+    tcp 4318;
+    otlp_traces default;
+    log_channel_out traces-logs;
+    # optional VRL remap
+    # vrl traces_logs;
+}
+```
+
+If the entrypoint omits `otlp_traces`, Alligator still accepts `/v1/traces` with the built-in defaults (metrics on, error logs, no forward). If the entrypoint names an `otlp_traces` block that does not exist, a **WARN** is logged and the same built-in defaults apply. With `logs { enable on; }` but no `log_channel_out` (and no entrypoint `vrl`), span logs are counted but not shipped — same WARN as OTLP logs. `exclude_*` wins over `include_*`. Empty `include_service` means all services. An empty metrics `label` list falls back to the safe default set. Custom counter/histogram names are normalized like other OTLP metric names (`_bucket` / `_sum` / `_count` suffixes included).
+
+Label keys keep OTLP dots (`service.name`), matching `/v1/metrics` ingest. Histogram buckets are the usual Prometheus seconds: `0.005 0.01 0.025 0.05 0.1 0.25 0.5 1 2.5 5 10`.
+
+Example after a 120ms error server span `POST /checkout`:
+
+- `traces_span_calls_total{service.name="checkout",span.name="POST /checkout",span.kind="server",status.code="ERROR"}`
+- `traces_span_errors_total{...}`
+- `traces_span_duration_seconds_bucket` / `_sum` / `_count`
+
+Log documents follow OTLP logs flattening: `@timestamp` RFC3339, `message`, `severity`, resource attributes as flat keys, plus `trace_id`, `span_id`, `parent_span_id`, `span_name`, `span_kind`, `duration_ms`, `status_code`, `status_message`.
+
+```
+curl -sS -D- http://127.0.0.1:4318/v1/traces \
+  -H 'Content-Type: application/json' \
+  -d '{
+  "resourceSpans": [{
+    "resource": { "attributes": [
+      {"key": "service.name", "value": {"stringValue": "checkout"}}
+    ]},
+    "scopeSpans": [{ "spans": [{
+      "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+      "spanId": "00f067aa0ba902b7",
+      "name": "POST /checkout",
+      "kind": 2,
+      "startTimeUnixNano": "1700000000000000000",
+      "endTimeUnixNano": "1700000000120000000",
+      "status": { "code": 2, "message": "checkout failed" }
+    }]}]
+  }]
+}'
+```
+
+Hard caps per request: 10000 spans, 128 attributes per span, 128 events per span. Response shape matches metrics/logs: `202` + `{"linesOk":N,"linesInvalid":M}`; any invalid span → `400`. JSON must include a `resourceSpans` array (empty array is OK); other JSON objects → `400`. Truncated or invalid protobuf after a trace payload has started → `400` (some spans may already have been written to metrics/logs). Counters: `alligator_otlp_traces_spans_total{result}`, `alligator_otlp_traces_requests_total{status}`, `alligator_otlp_traces_forward_total{result}` (`ok` / `fail` / `drop`).
+
+`GET /v1/traces` (and `GET /v1/metrics`, `GET /v1/logs`) returns **405** — do not use the OTLP paths for scrapes.
+
+Gzip ingest (`Content-Encoding: gzip`) returns `415`. Disable compression on the SDK exporter. HTTP entrypoint `authorize` / body size limits apply like other push routes on the same listener.
 
 ## Cluster, gauges, and several hosts
 
