@@ -211,7 +211,7 @@ system {
 ## network
 Включает мониторинг сетевых интерфейсов и статистики сокетов.
 
-`socket_listening` включает и собственные listen-сокеты alligator. Для aggregate `udp://` без `bind_address` ОС выдаёт эфемерные source ports, и кардинальность растёт с каждым scrape. Лучше задавать явный порт (например `bind_address=1112`); см. [aggregate — bind_address](aggregate.md#bind_address). Глубина accept-очереди — `socket_receive_queue_length` / `socket_receive_queue_limit`.
+`socket_stat` включает и собственные listen-сокеты alligator. Для aggregate `udp://` без `bind_address` ОС выдаёт эфемерные source ports, и кардинальность растёт с каждым scrape. Лучше задавать явный порт (например `bind_address=1112`); см. [aggregate — bind_address](aggregate.md#bind_address). Глубина accept-очереди — `socket_receive_queue_length` / `socket_receive_queue_limit`.
 
 Из scrape `network`:
 
