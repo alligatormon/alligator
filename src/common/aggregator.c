@@ -822,6 +822,7 @@ void aggregate_ctx_init()
 	lighttpd_parser_push();
 	httpd_parser_push();
 	nsd_parser_push();
+	powerdns_parser_push();
 	openvpn_parser_push();
 	openclaw_parser_push();
 	opennebula_parser_push();
