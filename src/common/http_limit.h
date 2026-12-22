@@ -17,5 +17,12 @@ int http_limit_apply_json(struct context_arg *carg, json_t *jlimit);
    now_ns is a monotonic clock (uv_hrtime in the parser). */
 int http_limit_check(struct context_arg *carg, struct http_reply_data *http, uint64_t now_ns, uint64_t *retry_after_sec);
 
+/* Like http_limit_check, but rule paths may match uri or alt_uri (both without query). */
+int http_limit_check_paths(struct context_arg *carg, struct http_reply_data *http, const char *alt_uri,
+	uint64_t now_ns, uint64_t *retry_after_sec);
+
+/* Whether any limit rule keys on this header name (case-insensitive). */
+int http_limit_policy_header_needed(struct context_arg *carg, const char *header_name);
+
 void http_limit_incref(struct http_limit *lim);
 void http_limit_decref(struct http_limit *lim);

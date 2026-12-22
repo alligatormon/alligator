@@ -105,6 +105,7 @@ if(NOT AVRL_DIR)
 endif()
 message(STATUS "avrl sources: ${AVRL_DIR}")
 find_package(OpenSSL REQUIRED)
+find_package(ZLIB REQUIRED)
 option(AVRL_WITH_OPENSSL "Enable OpenSSL-backed VRL crypto functions" ON)
 find_package(maxminddb CONFIG QUIET)
 if(NOT maxminddb_FOUND)
@@ -346,6 +347,7 @@ set(STATIC_FILES
 	parsers/dynatrace.c
 	parsers/otlp.c
 	parsers/otlp_traces.c
+	parsers/otlp_grpc.c
 	parsers/nginx_upstream_check.c
 	parsers/nginx.c
 	parsers/fail2ban.c
@@ -438,6 +440,8 @@ set(STATIC_FILES
 	common/base64.c
 	common/http.c
 	common/http2_grpc.c
+	common/http2_server.c
+	common/gzip.c
 	common/http_entrypoint.c
 	common/protobuf_wire.c
 	common/url.c
@@ -726,6 +730,7 @@ set(ALLIGATOR_COMMON_LIBS
 	jansson::jansson pcre::libpcre PostgreSQL::PostgreSQL libuuid::libuuid
 	xxHash::xxhash ${LIBUV_DRIVER}
 	RdKafka::rdkafka ${ALLIGATOR_EXTERNAL_STATIC_LIBS} avrl_static
+	ZLIB::ZLIB
 )
 if(TARGET maxminddb::maxminddb)
 	list(APPEND ALLIGATOR_COMMON_LIBS maxminddb::maxminddb)

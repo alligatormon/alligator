@@ -6168,8 +6168,11 @@ void api_test_otlp_traces_ingest()
 	resp = string_init(256);
 	hd.method = HTTP_METHOD_POST;
 	hd.headers = "Content-Encoding: gzip\r\n";
+	hd.body = "not-gzip";
+	hd.body_size = 8;
 	otlp_traces_ingest_handler(resp, &hd, NULL, &carg);
-	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(resp->s, "415") != NULL);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(resp->s, "400") != NULL);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, strstr(resp->s, "415") != NULL);
 	string_free(resp);
 	hd.headers = NULL;
 

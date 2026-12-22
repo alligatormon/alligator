@@ -20,6 +20,8 @@
 #include "cluster/pass.h"
 #include "metric/metric_types.h"
 #include "parsers/http_proto.h"
+#include "parsers/otlp.h"
+#include "common/gzip.h"
 #include "metric/labels.h"
 #include "vrl/type.h"
 #include "main.h"
@@ -631,6 +633,11 @@ static int otlp_pb_parse_number_datapoint(const uint8_t *p, size_t len, context_
 			break;
 	}
 
+	if (cur != end)
+	{
+		labels_hash_free(lbl);
+		return -1;
+	}
 	if (!have_value)
 	{
 		labels_hash_free(lbl);
@@ -679,7 +686,7 @@ static uint8_t otlp_pb_sum_is_monotonic(const uint8_t *p, size_t len)
 	return METRIC_TYPE_COUNTER;
 }
 
-static void otlp_pb_parse_number_data(const uint8_t *p, size_t len, const char *metric_name, int metric_ok, alligator_ht *resource_lbl, context_arg *carg, uint64_t *ok, uint64_t *bad, uint8_t metric_type)
+static int otlp_pb_parse_number_data(const uint8_t *p, size_t len, const char *metric_name, int metric_ok, alligator_ht *resource_lbl, context_arg *carg, uint64_t *ok, uint64_t *bad, uint8_t metric_type)
 {
 	const uint8_t *cur = p;
 	const uint8_t *end = p + len;
@@ -693,7 +700,7 @@ static void otlp_pb_parse_number_data(const uint8_t *p, size_t len, const char *
 		size_t sl;
 
 		if (!otlp_pb_read_varint(&cur, end, &tagv))
-			break;
+			return 0;
 		wire = (uint8_t)(tagv & 0x7);
 		tag = (uint32_t)(tagv >> 3);
 		if (tag == 1 && wire == 2)
@@ -703,16 +710,22 @@ static void otlp_pb_parse_number_data(const uint8_t *p, size_t len, const char *
 			int64_t sample_ts_ms = 0;
 			uint8_t sample_ts_set = 0;
 			if (!otlp_pb_read_len(&cur, end, &s, &sl))
-				break;
+				return 0;
 			if (!metric_ok)
 			{
 				(*bad)++;
 				continue;
 			}
-			if (!otlp_pb_parse_number_datapoint(s, sl, carg, &dp_lbl, &value, &sample_ts_ms, &sample_ts_set))
 			{
-				(*bad)++;
-				continue;
+				int dp_rc = otlp_pb_parse_number_datapoint(s, sl, carg, &dp_lbl, &value, &sample_ts_ms, &sample_ts_set);
+
+				if (dp_rc < 0)
+					return 0;
+				if (!dp_rc)
+				{
+					(*bad)++;
+					continue;
+				}
 			}
 			otlp_ingest_value_labels((char *)metric_name, &value, resource_lbl, dp_lbl, carg, metric_type, sample_ts_ms, sample_ts_set);
 			labels_hash_free(dp_lbl);
@@ -722,8 +735,9 @@ static void otlp_pb_parse_number_data(const uint8_t *p, size_t len, const char *
 			continue;
 		}
 		if (!otlp_pb_skip_field(&cur, end, wire))
-			break;
+			return 0;
 	}
+	return 1;
 }
 
 static int otlp_pb_metric_name(const uint8_t *p, size_t len, char *metric_name, size_t metric_name_sz)
@@ -757,7 +771,7 @@ static int otlp_pb_metric_name(const uint8_t *p, size_t len, char *metric_name, 
 	return 0;
 }
 
-static void otlp_pb_parse_metric(const uint8_t *p, size_t len, alligator_ht *resource_lbl, context_arg *carg, uint64_t *ok, uint64_t *bad)
+static int otlp_pb_parse_metric(const uint8_t *p, size_t len, alligator_ht *resource_lbl, context_arg *carg, uint64_t *ok, uint64_t *bad)
 {
 	const uint8_t *cur = p;
 	const uint8_t *end = p + len;
@@ -783,7 +797,7 @@ static void otlp_pb_parse_metric(const uint8_t *p, size_t len, alligator_ht *res
 		const uint8_t *s;
 		size_t sl;
 		if (!otlp_pb_read_varint(&cur, end, &tagv))
-			break;
+			return 0;
 		wire = (uint8_t)(tagv & 0x7);
 		tag = (uint32_t)(tagv >> 3);
 		if ((tag == 5 || tag == 7) && wire == 2)
@@ -791,21 +805,22 @@ static void otlp_pb_parse_metric(const uint8_t *p, size_t len, alligator_ht *res
 			uint8_t metric_type = METRIC_TYPE_GAUGE;
 
 			if (!otlp_pb_read_len(&cur, end, &s, &sl))
-				break;
+				return 0;
 			if (tag == 7)
 				metric_type = otlp_pb_sum_is_monotonic(s, sl);
 			if (!metric_ok)
 				*bad += otlp_pb_count_number_datapoints(s, sl);
-			else
-				otlp_pb_parse_number_data(s, sl, metric_name, metric_ok, resource_lbl, carg, ok, bad, metric_type);
+			else if (!otlp_pb_parse_number_data(s, sl, metric_name, metric_ok, resource_lbl, carg, ok, bad, metric_type))
+				return 0;
 			continue;
 		}
 		if (!otlp_pb_skip_field(&cur, end, wire))
-			break;
+			return 0;
 	}
+	return 1;
 }
 
-static void otlp_pb_parse_scope_metrics(const uint8_t *p, size_t len, alligator_ht *resource_lbl, context_arg *carg, uint64_t *ok, uint64_t *bad)
+static int otlp_pb_parse_scope_metrics(const uint8_t *p, size_t len, alligator_ht *resource_lbl, context_arg *carg, uint64_t *ok, uint64_t *bad)
 {
 	const uint8_t *cur = p;
 	const uint8_t *end = p + len;
@@ -817,27 +832,33 @@ static void otlp_pb_parse_scope_metrics(const uint8_t *p, size_t len, alligator_
 		const uint8_t *s;
 		size_t sl;
 		if (!otlp_pb_read_varint(&cur, end, &tagv))
-			break;
+			return 0;
 		wire = (uint8_t)(tagv & 0x7);
 		tag = (uint32_t)(tagv >> 3);
 		if (tag == 2 && wire == 2)
 		{
 			if (!otlp_pb_read_len(&cur, end, &s, &sl))
-				break;
-			otlp_pb_parse_metric(s, sl, resource_lbl, carg, ok, bad);
+				return 0;
+			if (!otlp_pb_parse_metric(s, sl, resource_lbl, carg, ok, bad))
+				return 0;
 			continue;
 		}
 		if (!otlp_pb_skip_field(&cur, end, wire))
-			break;
+			return 0;
 	}
+	return 1;
 }
 
-static alligator_ht *otlp_pb_parse_resource_labels(const uint8_t *p, size_t len, context_arg *carg)
+static int otlp_pb_parse_resource_labels(const uint8_t *p, size_t len, context_arg *carg, alligator_ht **out_lbl)
 {
 	const uint8_t *cur = p;
 	const uint8_t *end = p + len;
 	alligator_ht *lbl = alligator_ht_init(NULL);
 	size_t added = 0;
+	int bad_wire = 0;
+
+	if (out_lbl)
+		*out_lbl = NULL;
 
 	while (cur < end)
 	{
@@ -847,34 +868,53 @@ static alligator_ht *otlp_pb_parse_resource_labels(const uint8_t *p, size_t len,
 		const uint8_t *s;
 		size_t sl;
 		if (!otlp_pb_read_varint(&cur, end, &tagv))
+		{
+			bad_wire = 1;
 			break;
+		}
 		wire = (uint8_t)(tagv & 0x7);
 		tag = (uint32_t)(tagv >> 3);
 		if (tag == 1 && wire == 2)
 		{
 			if (!otlp_pb_read_len(&cur, end, &s, &sl))
+			{
+				bad_wire = 1;
 				break;
+			}
 			if (otlp_pb_kv_to_label(s, sl, carg, lbl))
 				added++;
 			continue;
 		}
 		if (!otlp_pb_skip_field(&cur, end, wire))
+		{
+			bad_wire = 1;
 			break;
+		}
 	}
 
+	if (bad_wire)
+	{
+		labels_hash_free(lbl);
+		return 0;
+	}
 	if (!added)
 	{
 		labels_hash_free(lbl);
-		return NULL;
+		return 1;
 	}
-	return lbl;
+	if (out_lbl)
+		*out_lbl = lbl;
+	else
+		labels_hash_free(lbl);
+	return 1;
 }
 
-static int otlp_ingest_resource_metrics_protobuf(const char *body, size_t body_size, context_arg *carg, uint64_t *ok, uint64_t *bad)
+int otlp_ingest_resource_metrics_protobuf(const char *body, size_t body_size, context_arg *carg, uint64_t *ok, uint64_t *bad)
 {
 	const uint8_t *cur = (const uint8_t *)body;
 	const uint8_t *end = cur + body_size;
 	int parsed_any = 0;
+	int parse_err = 0;
 
 	while (cur < end)
 	{
@@ -905,28 +945,50 @@ static int otlp_ingest_resource_metrics_protobuf(const char *body, size_t body_s
 				const uint8_t *rs;
 				size_t rsl;
 				if (!otlp_pb_read_varint(&rm_cur, rm_end, &rtagv))
+				{
+					parse_err = 1;
 					break;
+				}
 				rwire = (uint8_t)(rtagv & 0x7);
 				rtag = (uint32_t)(rtagv >> 3);
 				if (rtag == 1 && rwire == 2)
 				{
 					if (!otlp_pb_read_len(&rm_cur, rm_end, &rs, &rsl))
+					{
+						parse_err = 1;
 						break;
+					}
 					labels_hash_free(res_lbl);
-					res_lbl = otlp_pb_parse_resource_labels(rs, rsl, carg);
+					if (!otlp_pb_parse_resource_labels(rs, rsl, carg, &res_lbl))
+					{
+						parse_err = 1;
+						break;
+					}
 					continue;
 				}
 				if (rtag == 2 && rwire == 2)
 				{
 					if (!otlp_pb_read_len(&rm_cur, rm_end, &rs, &rsl))
+					{
+						parse_err = 1;
 						break;
-					otlp_pb_parse_scope_metrics(rs, rsl, res_lbl, carg, ok, bad);
+					}
+					if (!otlp_pb_parse_scope_metrics(rs, rsl, res_lbl, carg, ok, bad))
+					{
+						parse_err = 1;
+						break;
+					}
 					continue;
 				}
 				if (!otlp_pb_skip_field(&rm_cur, rm_end, rwire))
+				{
+					parse_err = 1;
 					break;
+				}
 			}
 			labels_hash_free(res_lbl);
+			if (parse_err)
+				return 0;
 			continue;
 		}
 		if (!otlp_pb_skip_field(&cur, end, wire))
@@ -1566,7 +1628,7 @@ static int otlp_pb_parse_log_record(const uint8_t *p, size_t len, alligator_ht *
 		if (!otlp_pb_read_varint(&cur, end, &tagv))
 		{
 			labels_hash_free(albl);
-			return 0;
+			return -1;
 		}
 		wire = (uint8_t)(tagv & 0x7);
 		tag = (uint32_t)(tagv >> 3);
@@ -1575,7 +1637,7 @@ static int otlp_pb_parse_log_record(const uint8_t *p, size_t len, alligator_ht *
 			if (!otlp_pb_read_fixed64(&cur, end, &time_nano))
 			{
 				labels_hash_free(albl);
-				return 0;
+				return -1;
 			}
 			continue;
 		}
@@ -1584,7 +1646,7 @@ static int otlp_pb_parse_log_record(const uint8_t *p, size_t len, alligator_ht *
 			if (!otlp_pb_read_varint(&cur, end, &severity_number))
 			{
 				labels_hash_free(albl);
-				return 0;
+				return -1;
 			}
 			have_severity_number = 1;
 			continue;
@@ -1594,7 +1656,7 @@ static int otlp_pb_parse_log_record(const uint8_t *p, size_t len, alligator_ht *
 			if (!otlp_pb_read_len(&cur, end, &s, &sl))
 			{
 				labels_hash_free(albl);
-				return 0;
+				return -1;
 			}
 			if (sl >= sizeof(severity_text))
 				sl = sizeof(severity_text) - 1;
@@ -1608,7 +1670,7 @@ static int otlp_pb_parse_log_record(const uint8_t *p, size_t len, alligator_ht *
 			if (!otlp_pb_read_len(&cur, end, &s, &sl))
 			{
 				labels_hash_free(albl);
-				return 0;
+				return -1;
 			}
 			if (otlp_pb_anyvalue_to_buf(s, sl, msg, sizeof(msg)))
 				have_body = 1;
@@ -1624,7 +1686,7 @@ static int otlp_pb_parse_log_record(const uint8_t *p, size_t len, alligator_ht *
 			if (!otlp_pb_read_len(&cur, end, &s, &sl))
 			{
 				labels_hash_free(albl);
-				return 0;
+				return -1;
 			}
 			if (albl && attrs_added < OTLP_LOGS_MAX_ATTRS &&
 			    otlp_pb_kv_to_label(s, sl, carg, albl))
@@ -1636,7 +1698,7 @@ static int otlp_pb_parse_log_record(const uint8_t *p, size_t len, alligator_ht *
 			if (!otlp_pb_read_len(&cur, end, &s, &sl))
 			{
 				labels_hash_free(albl);
-				return 0;
+				return -1;
 			}
 			trace_p = s;
 			trace_len = sl;
@@ -1647,7 +1709,7 @@ static int otlp_pb_parse_log_record(const uint8_t *p, size_t len, alligator_ht *
 			if (!otlp_pb_read_len(&cur, end, &s, &sl))
 			{
 				labels_hash_free(albl);
-				return 0;
+				return -1;
 			}
 			span_p = s;
 			span_len = sl;
@@ -1658,15 +1720,21 @@ static int otlp_pb_parse_log_record(const uint8_t *p, size_t len, alligator_ht *
 			if (!otlp_pb_read_fixed64(&cur, end, &observed_nano))
 			{
 				labels_hash_free(albl);
-				return 0;
+				return -1;
 			}
 			continue;
 		}
 		if (!otlp_pb_skip_field(&cur, end, wire))
 		{
 			labels_hash_free(albl);
-			return 0;
+			return -1;
 		}
+	}
+
+	if (cur != end)
+	{
+		labels_hash_free(albl);
+		return -1;
 	}
 
 	doc = json_object();
@@ -1713,7 +1781,7 @@ static int otlp_pb_parse_log_record(const uint8_t *p, size_t len, alligator_ht *
 	return 1;
 }
 
-static void otlp_pb_parse_scope_logs(const uint8_t *p, size_t len, alligator_ht *resource_lbl, context_arg *carg, uint64_t *ok, uint64_t *bad, uint64_t *seen, int *truncated)
+static int otlp_pb_parse_scope_logs(const uint8_t *p, size_t len, alligator_ht *resource_lbl, context_arg *carg, uint64_t *ok, uint64_t *bad, uint64_t *seen, int *truncated)
 {
 	const uint8_t *cur = p;
 	const uint8_t *end = p + len;
@@ -1727,13 +1795,13 @@ static void otlp_pb_parse_scope_logs(const uint8_t *p, size_t len, alligator_ht 
 		size_t sl;
 
 		if (!otlp_pb_read_varint(&cur, end, &tagv))
-			break;
+			return 0;
 		wire = (uint8_t)(tagv & 0x7);
 		tag = (uint32_t)(tagv >> 3);
 		if (tag == 2 && wire == 2)
 		{
 			if (!otlp_pb_read_len(&cur, end, &s, &sl))
-				break;
+				return 0;
 			if (seen && *seen >= OTLP_LOGS_MAX_RECORDS)
 			{
 				if (truncated && !*truncated)
@@ -1747,22 +1815,30 @@ static void otlp_pb_parse_scope_logs(const uint8_t *p, size_t len, alligator_ht 
 			}
 			if (seen)
 				(*seen)++;
-			if (otlp_pb_parse_log_record(s, sl, resource_lbl, carg))
-				(*ok)++;
-			else
-				(*bad)++;
+			{
+				int lr = otlp_pb_parse_log_record(s, sl, resource_lbl, carg);
+
+				if (lr < 0)
+					return 0;
+				if (lr)
+					(*ok)++;
+				else
+					(*bad)++;
+			}
 			continue;
 		}
 		if (!otlp_pb_skip_field(&cur, end, wire))
-			break;
+			return 0;
 	}
+	return 1;
 }
 
-static int otlp_ingest_resource_logs_protobuf(const char *body, size_t body_size, context_arg *carg, uint64_t *ok, uint64_t *bad)
+int otlp_ingest_resource_logs_protobuf(const char *body, size_t body_size, context_arg *carg, uint64_t *ok, uint64_t *bad)
 {
 	const uint8_t *cur = (const uint8_t *)body;
 	const uint8_t *end = cur + body_size;
 	int parsed_any = 0;
+	int parse_err = 0;
 	uint64_t seen = 0;
 	int truncated = 0;
 
@@ -1798,28 +1874,50 @@ static int otlp_ingest_resource_logs_protobuf(const char *body, size_t body_size
 				size_t rsl;
 
 				if (!otlp_pb_read_varint(&rm_cur, rm_end, &rtagv))
+				{
+					parse_err = 1;
 					break;
+				}
 				rwire = (uint8_t)(rtagv & 0x7);
 				rtag = (uint32_t)(rtagv >> 3);
 				if (rtag == 1 && rwire == 2)
 				{
 					if (!otlp_pb_read_len(&rm_cur, rm_end, &rs, &rsl))
+					{
+						parse_err = 1;
 						break;
+					}
 					labels_hash_free(res_lbl);
-					res_lbl = otlp_pb_parse_resource_labels(rs, rsl, carg);
+					if (!otlp_pb_parse_resource_labels(rs, rsl, carg, &res_lbl))
+					{
+						parse_err = 1;
+						break;
+					}
 					continue;
 				}
 				if (rtag == 2 && rwire == 2)
 				{
 					if (!otlp_pb_read_len(&rm_cur, rm_end, &rs, &rsl))
+					{
+						parse_err = 1;
 						break;
-					otlp_pb_parse_scope_logs(rs, rsl, res_lbl, carg, ok, bad, &seen, &truncated);
+					}
+					if (!otlp_pb_parse_scope_logs(rs, rsl, res_lbl, carg, ok, bad, &seen, &truncated))
+					{
+						parse_err = 1;
+						break;
+					}
 					continue;
 				}
 				if (!otlp_pb_skip_field(&rm_cur, rm_end, rwire))
+				{
+					parse_err = 1;
 					break;
+				}
 			}
 			labels_hash_free(res_lbl);
+			if (parse_err)
+				return 0;
 			continue;
 		}
 		if (!otlp_pb_skip_field(&cur, end, wire))
@@ -1863,61 +1961,86 @@ void otlp_logs_ingest_handler(string *response, http_reply_data *http_data, cons
 	if (!carg || !carg->log_ch_out_n)
 		carglog(mc, L_WARN, "otlp_logs_ingest: no log_channel_out on entrypoint; records will be counted but not shipped\n");
 
-	if (!body || !body_size)
 	{
-		otlp_logs_metric_inc(mc, "alligator_otlp_logs_requests_total", "status", "202");
-		snprintf(jsonbuf, sizeof(jsonbuf), "{\"linesOk\":0,\"linesInvalid\":0}\n");
-		snprintf(temp_resp, sizeof(temp_resp), "HTTP/1.1 202 Accepted\r\nServer: alligator\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: %zu\r\n\r\n%s", strlen(jsonbuf), jsonbuf);
-		string_cat(response, temp_resp, strlen(temp_resp));
-		return;
-	}
+		char *owned = NULL;
+		int gz = gzip_http_maybe_inflate(http_data ? http_data->headers : NULL, body, body_size,
+			GZIP_MAX_COMPRESSED_DEFAULT, GZIP_MAX_INFLATED_DEFAULT, &owned, &body, &body_size);
+		if (gz == 415)
+		{
+			otlp_logs_metric_inc(mc, "alligator_otlp_logs_requests_total", "status", "415");
+			snprintf(temp_resp, sizeof(temp_resp), "HTTP/1.1 415 Unsupported Media Type\r\nServer: alligator\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"error\":\"unsupported content-encoding\"}\n");
+			string_cat(response, temp_resp, strlen(temp_resp));
+			free(owned);
+			return;
+		}
+		if (gz == 400)
+		{
+			otlp_logs_metric_inc(mc, "alligator_otlp_logs_requests_total", "status", "400");
+			snprintf(temp_resp, sizeof(temp_resp), "HTTP/1.1 400 Bad Request\r\nServer: alligator\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"error\":\"gzip inflate failed\"}\n");
+			string_cat(response, temp_resp, strlen(temp_resp));
+			free(owned);
+			return;
+		}
+		if (!body || !body_size)
+		{
+			free(owned);
+			otlp_logs_metric_inc(mc, "alligator_otlp_logs_requests_total", "status", "202");
+			snprintf(jsonbuf, sizeof(jsonbuf), "{\"linesOk\":0,\"linesInvalid\":0}\n");
+			snprintf(temp_resp, sizeof(temp_resp), "HTTP/1.1 202 Accepted\r\nServer: alligator\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: %zu\r\n\r\n%s", strlen(jsonbuf), jsonbuf);
+			string_cat(response, temp_resp, strlen(temp_resp));
+			return;
+		}
 
-	if (otlp_headers_have_protobuf(http_data))
-	{
-		parsed = otlp_ingest_resource_logs_protobuf(body, body_size, mc, &lines_ok, &lines_invalid);
-		if (!parsed)
-			root = json_loadb(body, body_size, 0, &jerr);
-	}
-	else
-	{
-		if (otlp_body_looks_json(body, body_size))
-			root = json_loadb(body, body_size, 0, &jerr);
-		if (root)
-			parsed = 1;
-		else
+		if (otlp_headers_have_protobuf(http_data))
+		{
 			parsed = otlp_ingest_resource_logs_protobuf(body, body_size, mc, &lines_ok, &lines_invalid);
-	}
+			if (!parsed)
+				root = json_loadb(body, body_size, 0, &jerr);
+		}
+		else
+		{
+			if (otlp_body_looks_json(body, body_size))
+				root = json_loadb(body, body_size, 0, &jerr);
+			if (root)
+				parsed = 1;
+			else
+				parsed = otlp_ingest_resource_logs_protobuf(body, body_size, mc, &lines_ok, &lines_invalid);
+		}
 
-	if (root)
-	{
-		otlp_ingest_resource_logs_json(root, mc, &lines_ok, &lines_invalid);
-		json_decref(root);
-	}
-	else if (!parsed)
-	{
-		otlp_logs_metric_inc(mc, "alligator_otlp_logs_requests_total", "status", "400");
-		otlp_logs_metric_inc(mc, "alligator_otlp_logs_records_total", "result", "invalid");
-		snprintf(jsonbuf, sizeof(jsonbuf), "{\"linesOk\":0,\"linesInvalid\":1}\n");
-		snprintf(temp_resp, sizeof(temp_resp), "HTTP/1.1 400 Bad Request\r\nServer: alligator\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: %zu\r\n\r\n%s", strlen(jsonbuf), jsonbuf);
-		carglog(mc, L_ERROR, "otlp_logs_ingest: payload parse failed (expected OTLP json/protobuf)\n");
-		string_cat(response, temp_resp, strlen(temp_resp));
+		if (root)
+		{
+			otlp_ingest_resource_logs_json(root, mc, &lines_ok, &lines_invalid);
+			json_decref(root);
+		}
+		else if (!parsed)
+		{
+			otlp_logs_metric_inc(mc, "alligator_otlp_logs_requests_total", "status", "400");
+			otlp_logs_metric_inc(mc, "alligator_otlp_logs_records_total", "result", "invalid");
+			snprintf(jsonbuf, sizeof(jsonbuf), "{\"linesOk\":0,\"linesInvalid\":1}\n");
+			snprintf(temp_resp, sizeof(temp_resp), "HTTP/1.1 400 Bad Request\r\nServer: alligator\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: %zu\r\n\r\n%s", strlen(jsonbuf), jsonbuf);
+			carglog(mc, L_ERROR, "otlp_logs_ingest: payload parse failed (expected OTLP json/protobuf)\n");
+			string_cat(response, temp_resp, strlen(temp_resp));
+			free(owned);
+			return;
+		}
+
+		otlp_logs_metric_add(mc, "alligator_otlp_logs_records_total", "result", "ok", lines_ok);
+		otlp_logs_metric_add(mc, "alligator_otlp_logs_records_total", "result", "invalid", lines_invalid);
+
+		snprintf(jsonbuf, sizeof(jsonbuf), "{\"linesOk\":%" u64 ",\"linesInvalid\":%" u64 "}\n", lines_ok, lines_invalid);
+		carglog(mc, L_DEBUG, "otlp_logs_ingest: linesOk=%" u64 ", linesInvalid=%" u64 "\n", lines_ok, lines_invalid);
+
+		{
+			uint16_t code = lines_invalid ? 400 : 202;
+			const char *status = lines_invalid ? "Bad Request" : "Accepted";
+			size_t jl = strlen(jsonbuf);
+
+			otlp_logs_metric_inc(mc, "alligator_otlp_logs_requests_total", "status", lines_invalid ? "400" : "202");
+			snprintf(temp_resp, sizeof(temp_resp), "HTTP/1.1 %" u16 " %s\r\nServer: alligator\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: %zu\r\n\r\n%s", code, status, jl, jsonbuf);
+			string_cat(response, temp_resp, strlen(temp_resp));
+		}
+		free(owned);
 		return;
-	}
-
-	otlp_logs_metric_add(mc, "alligator_otlp_logs_records_total", "result", "ok", lines_ok);
-	otlp_logs_metric_add(mc, "alligator_otlp_logs_records_total", "result", "invalid", lines_invalid);
-
-	snprintf(jsonbuf, sizeof(jsonbuf), "{\"linesOk\":%" u64 ",\"linesInvalid\":%" u64 "}\n", lines_ok, lines_invalid);
-	carglog(mc, L_DEBUG, "otlp_logs_ingest: linesOk=%" u64 ", linesInvalid=%" u64 "\n", lines_ok, lines_invalid);
-
-	{
-		uint16_t code = lines_invalid ? 400 : 202;
-		const char *status = lines_invalid ? "Bad Request" : "Accepted";
-		size_t jl = strlen(jsonbuf);
-
-		otlp_logs_metric_inc(mc, "alligator_otlp_logs_requests_total", "status", lines_invalid ? "400" : "202");
-		snprintf(temp_resp, sizeof(temp_resp), "HTTP/1.1 %" u16 " %s\r\nServer: alligator\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: %zu\r\n\r\n%s", code, status, jl, jsonbuf);
-		string_cat(response, temp_resp, strlen(temp_resp));
 	}
 }
 
@@ -1956,62 +2079,85 @@ void otlp_metrics_ingest_handler(string *response, http_reply_data *http_data, c
 	mc->push_accepted_lines = 0;
 	mc->parser_status = 0;
 
-	if (!body || !body_size)
 	{
-		snprintf(jsonbuf, sizeof(jsonbuf), "{\"linesOk\":0,\"linesInvalid\":0}\n");
-		snprintf(temp_resp, sizeof(temp_resp), "HTTP/1.1 202 Accepted\r\nServer: alligator\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: %zu\r\n\r\n%s", strlen(jsonbuf), jsonbuf);
-		carglog(mc, L_WARN, "otlp_metrics_ingest: empty body\n");
-		string_cat(response, temp_resp, strlen(temp_resp));
-		return;
-	}
+		char *owned = NULL;
+		int gz = gzip_http_maybe_inflate(http_data ? http_data->headers : NULL, body, body_size,
+			GZIP_MAX_COMPRESSED_DEFAULT, GZIP_MAX_INFLATED_DEFAULT, &owned, &body, &body_size);
+		if (gz == 415)
+		{
+			snprintf(temp_resp, sizeof(temp_resp), "HTTP/1.1 415 Unsupported Media Type\r\nServer: alligator\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"error\":\"unsupported content-encoding\"}\n");
+			string_cat(response, temp_resp, strlen(temp_resp));
+			free(owned);
+			return;
+		}
+		if (gz == 400)
+		{
+			snprintf(temp_resp, sizeof(temp_resp), "HTTP/1.1 400 Bad Request\r\nServer: alligator\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"error\":\"gzip inflate failed\"}\n");
+			string_cat(response, temp_resp, strlen(temp_resp));
+			free(owned);
+			return;
+		}
 
-	if (otlp_headers_have_protobuf(http_data))
-	{
-		parsed = otlp_ingest_resource_metrics_protobuf(body, body_size, mc, &lines_ok, &lines_invalid);
-		if (!parsed)
-			root = json_loadb(body, body_size, 0, &jerr);
-	}
-	else
-	{
-		if (otlp_body_looks_json(body, body_size))
-			root = json_loadb(body, body_size, 0, &jerr);
-		if (root)
-			parsed = 1;
-		else
+		if (!body || !body_size)
+		{
+			snprintf(jsonbuf, sizeof(jsonbuf), "{\"linesOk\":0,\"linesInvalid\":0}\n");
+			snprintf(temp_resp, sizeof(temp_resp), "HTTP/1.1 202 Accepted\r\nServer: alligator\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: %zu\r\n\r\n%s", strlen(jsonbuf), jsonbuf);
+			carglog(mc, L_WARN, "otlp_metrics_ingest: empty body\n");
+			string_cat(response, temp_resp, strlen(temp_resp));
+			free(owned);
+			return;
+		}
+
+		if (otlp_headers_have_protobuf(http_data))
+		{
 			parsed = otlp_ingest_resource_metrics_protobuf(body, body_size, mc, &lines_ok, &lines_invalid);
-	}
+			if (!parsed)
+				root = json_loadb(body, body_size, 0, &jerr);
+		}
+		else
+		{
+			if (otlp_body_looks_json(body, body_size))
+				root = json_loadb(body, body_size, 0, &jerr);
+			if (root)
+				parsed = 1;
+			else
+				parsed = otlp_ingest_resource_metrics_protobuf(body, body_size, mc, &lines_ok, &lines_invalid);
+		}
 
-	if (root)
-	{
-		otlp_ingest_resource_metrics_json(root, mc, &lines_ok, &lines_invalid);
-		json_decref(root);
-	}
-	else if (!parsed)
-	{
-		snprintf(jsonbuf, sizeof(jsonbuf), "{\"linesOk\":0,\"linesInvalid\":1}\n");
-		snprintf(temp_resp, sizeof(temp_resp), "HTTP/1.1 400 Bad Request\r\nServer: alligator\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: %zu\r\n\r\n%s", strlen(jsonbuf), jsonbuf);
-		carglog(mc, L_ERROR, "otlp_metrics_ingest: payload parse failed (expected OTLP json/protobuf)\n");
-		string_cat(response, temp_resp, strlen(temp_resp));
-		return;
-	}
+		if (root)
+		{
+			otlp_ingest_resource_metrics_json(root, mc, &lines_ok, &lines_invalid);
+			json_decref(root);
+		}
+		else if (!parsed)
+		{
+			snprintf(jsonbuf, sizeof(jsonbuf), "{\"linesOk\":0,\"linesInvalid\":1}\n");
+			snprintf(temp_resp, sizeof(temp_resp), "HTTP/1.1 400 Bad Request\r\nServer: alligator\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: %zu\r\n\r\n%s", strlen(jsonbuf), jsonbuf);
+			carglog(mc, L_ERROR, "otlp_metrics_ingest: payload parse failed (expected OTLP json/protobuf)\n");
+			string_cat(response, temp_resp, strlen(temp_resp));
+			free(owned);
+			return;
+		}
 
-	if (lines_ok == 0 && lines_invalid == 0)
-	{
-		snprintf(jsonbuf, sizeof(jsonbuf), "{\"linesOk\":0,\"linesInvalid\":0}\n");
-		carglog(mc, L_ERROR, "otlp_metrics_ingest: no data points in payload\n");
-	}
-	else
-	{
-		snprintf(jsonbuf, sizeof(jsonbuf), "{\"linesOk\":%" u64 ",\"linesInvalid\":%" u64 "}\n", lines_ok, lines_invalid);
-		carglog(mc, L_DEBUG, "otlp_metrics_ingest: linesOk=%" u64 ", linesInvalid=%" u64 "\n", lines_ok, lines_invalid);
-	}
+		if (lines_ok == 0 && lines_invalid == 0)
+		{
+			snprintf(jsonbuf, sizeof(jsonbuf), "{\"linesOk\":0,\"linesInvalid\":0}\n");
+			carglog(mc, L_ERROR, "otlp_metrics_ingest: no data points in payload\n");
+		}
+		else
+		{
+			snprintf(jsonbuf, sizeof(jsonbuf), "{\"linesOk\":%" u64 ",\"linesInvalid\":%" u64 "}\n", lines_ok, lines_invalid);
+			carglog(mc, L_DEBUG, "otlp_metrics_ingest: linesOk=%" u64 ", linesInvalid=%" u64 "\n", lines_ok, lines_invalid);
+		}
 
-	{
-		uint16_t code = lines_invalid ? 400 : 202;
-		const char *status = lines_invalid ? "Bad Request" : "Accepted";
-		size_t jl = strlen(jsonbuf);
-		snprintf(temp_resp, sizeof(temp_resp), "HTTP/1.1 %" u16 " %s\r\nServer: alligator\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: %zu\r\n\r\n%s", code, status, jl, jsonbuf);
-		string_cat(response, temp_resp, strlen(temp_resp));
+		{
+			uint16_t code = lines_invalid ? 400 : 202;
+			const char *status = lines_invalid ? "Bad Request" : "Accepted";
+			size_t jl = strlen(jsonbuf);
+			snprintf(temp_resp, sizeof(temp_resp), "HTTP/1.1 %" u16 " %s\r\nServer: alligator\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: %zu\r\n\r\n%s", code, status, jl, jsonbuf);
+			string_cat(response, temp_resp, strlen(temp_resp));
+		}
+		free(owned);
 	}
 }
 

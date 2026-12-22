@@ -55,6 +55,12 @@ void otlp_traces_free_all(void);
 
 void otlp_traces_ingest_handler(string *response, http_reply_data *http_data, const char *configbody, context_arg *carg);
 
+/* Protobuf ingest for gRPC. Forwards the (already inflated) payload, then
+ * records RED metrics and optional span logs. Returns <0 on truncated protobuf,
+ * 0 if the payload is not OTLP traces protobuf, >0 on success. */
+int otlp_traces_ingest_protobuf(const char *body, size_t body_size, context_arg *carg, otlp_traces_node *cfg, uint64_t *ok, uint64_t *bad);
+int otlp_traces_ingest_protobuf_rpc(const char *body, size_t body_size, context_arg *carg, uint64_t *ok, uint64_t *bad);
+
 /* Unit tests: forward concurrency accounting. */
 uint64_t otlp_traces_forward_inflight_get(void);
 uint64_t otlp_traces_forward_seq_get(void);

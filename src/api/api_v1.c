@@ -1,4 +1,5 @@
 #include <jansson.h>
+#include <stdlib.h>
 #include "main.h"
 #include "parsers/http_proto.h"
 #include "common/url.h"
@@ -838,6 +839,37 @@ static void http_api_v1_apply(string *response, http_reply_data* http_data, cons
 							carg->read_metric_interval_sec = (uint32_t)v;
 					}
 
+					{
+						json_t *jrecv = json_object_get(entrypoint, "grpc_max_recv");
+						json_t *jinf = json_object_get(entrypoint, "grpc_max_inflate");
+						if (json_is_integer(jrecv) && json_integer_value(jrecv) > 0)
+							carg->grpc_max_recv = (uint64_t)json_integer_value(jrecv);
+						else if (json_is_string(jrecv)) {
+							const char *s = json_string_value(jrecv);
+							char *end = NULL;
+							unsigned long long v = strtoull(s, &end, 10);
+							if (end && (*end == 'k' || *end == 'K'))
+								v *= 1024ull;
+							else if (end && (*end == 'm' || *end == 'M'))
+								v *= 1024ull * 1024ull;
+							if (v)
+								carg->grpc_max_recv = (uint64_t)v;
+						}
+						if (json_is_integer(jinf) && json_integer_value(jinf) > 0)
+							carg->grpc_max_inflate = (uint64_t)json_integer_value(jinf);
+						else if (json_is_string(jinf)) {
+							const char *s = json_string_value(jinf);
+							char *end = NULL;
+							unsigned long long v = strtoull(s, &end, 10);
+							if (end && (*end == 'k' || *end == 'K'))
+								v *= 1024ull;
+							else if (end && (*end == 'm' || *end == 'M'))
+								v *= 1024ull * 1024ull;
+							if (v)
+								carg->grpc_max_inflate = (uint64_t)v;
+						}
+					}
+
 					json_t *carg_buffer_request_size = json_object_get(entrypoint, "buffer_request_size");
 					if (carg_buffer_request_size) {
 						int64_t v = json_integer_value(carg_buffer_request_size);
@@ -921,6 +953,11 @@ static void http_api_v1_apply(string *response, http_reply_data* http_data, cons
 						else if (!strcmp(str_handler, "prometheus") ||
 						         !strcmp(str_handler, "openmetrics"))
 							carg->parser_handler = NULL;
+						else if (!strcmp(str_handler, "otlp_grpc")) {
+							carg->parser_handler = NULL;
+							carg->handler_otlp_grpc = 1;
+							carg->parser_name = "otlp_grpc";
+						}
 						else
 							glog(L_FATAL, "unknown entrypoint handler '%s'; falling back to the default prometheus handler\n", str_handler);
 					}

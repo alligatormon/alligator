@@ -17,8 +17,64 @@ struct context_arg;
  * entries skipped); cleartext is prior-knowledge only (no h2c upgrade). */
 
 #define OTLP_GRPC_METRICS_PATH "/opentelemetry.proto.collector.metrics.v1.MetricsService/Export"
+#define OTLP_GRPC_LOGS_PATH "/opentelemetry.proto.collector.logs.v1.LogsService/Export"
+#define OTLP_GRPC_TRACES_PATH "/opentelemetry.proto.collector.trace.v1.TraceService/Export"
 #define H2_DEFAULT_WINDOW_SIZE 65535u
 #define H2_DEFAULT_MAX_FRAME_SIZE 16384u
+
+#define H2_FRAME_DATA 0x0
+#define H2_FRAME_HEADERS 0x1
+#define H2_FRAME_PRIORITY 0x2
+#define H2_FRAME_RST_STREAM 0x3
+#define H2_FRAME_SETTINGS 0x4
+#define H2_FRAME_PUSH_PROMISE 0x5
+#define H2_FRAME_PING 0x6
+#define H2_FRAME_GOAWAY 0x7
+#define H2_FRAME_WINDOW_UPDATE 0x8
+#define H2_FRAME_CONTINUATION 0x9
+
+#define H2_FLAG_END_STREAM 0x1
+#define H2_FLAG_ACK 0x1
+#define H2_FLAG_END_HEADERS 0x4
+#define H2_FLAG_PADDED 0x8
+#define H2_FLAG_PRIORITY 0x20
+
+#define H2_CLIENT_PREFACE "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+#define H2_CLIENT_PREFACE_LEN 24
+
+/* RFC 7541: an entry costs 32 + name + value. 4096/32 = 128 entries max. */
+#define HPACK_DYN_MAX 128
+#define HPACK_STATIC_ENTRIES 61
+#define HPACK_TABLE_SIZE_DEFAULT 4096u
+
+/* Inclusive max stored/decoded value bytes (NUL follows in buffers). */
+#define H2_HDR_NAME_MAX 255
+#define H2_HDR_VALUE_MAX 8192
+
+typedef void (*hpack_header_cb)(void *arg, const char *name, size_t nlen, const char *value, size_t vlen);
+
+typedef struct {
+	char name[H2_HDR_NAME_MAX + 1];
+	char value[H2_HDR_VALUE_MAX + 1];
+	size_t nlen;
+	size_t vlen;
+} hpack_dyn_entry;
+
+typedef struct {
+	hpack_dyn_entry e[HPACK_DYN_MAX];
+	size_t n;
+	size_t bytes;
+	size_t max;
+	uint8_t ready; /* 0: max not set yet, use HPACK_TABLE_SIZE_DEFAULT */
+} hpack_dtable;
+
+void h2_append_frame(string *out, uint8_t type, uint8_t flags, uint32_t stream_id, const void *payload, size_t payload_len);
+uint32_t h2_get_u24(const uint8_t *p);
+uint32_t h2_get_u32(const uint8_t *p);
+void h2_put_u32(uint8_t *p, uint32_t v);
+void hpack_indexed(string *out, uint32_t index);
+void hpack_literal_new_name(string *out, const char *name, size_t nlen, const char *value, size_t vlen);
+int hpack_decode_block(const uint8_t *block, size_t block_len, hpack_header_cb cb, void *arg, hpack_dtable *dt);
 
 /* Wrap ExportMetricsServiceRequest protobuf as a gRPC data frame
  * (1 byte compress=0 + 4-byte BE length + body). Caller frees with string_free. */
@@ -27,6 +83,10 @@ string *otlp_grpc_frame_wrap(const char *protobuf, size_t protobuf_len);
 /* Unwrap a single gRPC data frame. Returns pointer into *frame and length via
  * out_len, or NULL on error. Compressed frames (flag != 0) are rejected. */
 const char *otlp_grpc_frame_unwrap(const char *frame, size_t frame_len, size_t *out_len);
+
+/* Split one gRPC frame. compressed is 0 or 1. Returns 1 on success. */
+int otlp_grpc_frame_split(const char *frame, size_t frame_len, int *compressed,
+	const char **payload, size_t *payload_len);
 
 /* Build a oneshot HTTP/2 prior-knowledge request: connection preface + SETTINGS
  * + HEADERS + DATA within the default send window (65535). path may be NULL/"/"

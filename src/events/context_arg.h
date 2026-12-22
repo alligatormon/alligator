@@ -375,6 +375,13 @@ struct context_arg
 	uint8_t tls_verify_client;
 	/* Offer ALPN "h2" on the client TLS handshake (OTLP/gRPC export). */
 	uint8_t tls_alpn_h2;
+	/* Entrypoint handler otlp_grpc: HTTP/2 server, not HTTP/1. */
+	uint8_t handler_otlp_grpc;
+	uint64_t grpc_max_recv;
+	uint64_t grpc_max_inflate;
+	void *http2_server;
+	string *http2_out_pending;
+	uint8_t http2_idle_ping;
 	/* Oneshot HTTP/2: at least one SETTINGS ACK was written. */
 	uint8_t http2_settings_ack_sent;
 	/* Offset of the SETTINGS frame whose window delta was already applied.

@@ -12,27 +12,14 @@
 #include "events/tls.h"
 #include "main.h"
 
-#define H2_FRAME_DATA 0x0
-#define H2_FRAME_HEADERS 0x1
-#define H2_FRAME_RST_STREAM 0x3
-#define H2_FRAME_SETTINGS 0x4
-#define H2_FRAME_PING 0x6
-#define H2_FRAME_GOAWAY 0x7
-#define H2_FRAME_WINDOW_UPDATE 0x8
-#define H2_FRAME_CONTINUATION 0x9
+/* Frame types and flags live in http2_grpc.h. */
 
 /* Inbound response cap: initial recv window (1 MiB) plus framing/HPACK overhead.
  * We do not replenish the peer send window, so a compliant peer stops at 1 MiB.
  * A peer that ignores that still gets the connection closed at this cap. */
 #define H2_MAX_RESPONSE_WIRE ((1u << 20) + 65536u)
 
-#define H2_FLAG_END_STREAM 0x1
-#define H2_FLAG_ACK 0x1
-#define H2_FLAG_END_HEADERS 0x4
-#define H2_FLAG_PADDED 0x8
-#define H2_FLAG_PRIORITY 0x20
-
-static const char h2_preface[] = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+static const char h2_preface[] = H2_CLIENT_PREFACE;
 
 /* RFC 7541 Appendix B — Huffman code lengths and codes (MSB first).
  * Regenerated from nghttp2 huff_sym_table (codes stored right-aligned).
@@ -119,7 +106,7 @@ const char *otlp_grpc_frame_unwrap(const char *frame, size_t frame_len, size_t *
 	if (!frame || frame_len < 5)
 		return NULL;
 	if ((unsigned char)frame[0] != 0)
-		return NULL; /* compressed — not supported in MVP */
+		return NULL; /* compressed — outbound client still rejects gzip */
 
 	msg_len = ((uint32_t)(unsigned char)frame[1] << 24)
 		| ((uint32_t)(unsigned char)frame[2] << 16)
@@ -130,6 +117,38 @@ const char *otlp_grpc_frame_unwrap(const char *frame, size_t frame_len, size_t *
 	if (out_len)
 		*out_len = msg_len;
 	return frame + 5;
+}
+
+int otlp_grpc_frame_split(const char *frame, size_t frame_len, int *compressed,
+	const char **payload, size_t *payload_len)
+{
+	uint32_t msg_len;
+	unsigned char flag;
+
+	if (compressed)
+		*compressed = 0;
+	if (payload)
+		*payload = NULL;
+	if (payload_len)
+		*payload_len = 0;
+	if (!frame || frame_len < 5)
+		return 0;
+	flag = (unsigned char)frame[0];
+	if (flag != 0 && flag != 1)
+		return 0;
+	msg_len = ((uint32_t)(unsigned char)frame[1] << 24)
+		| ((uint32_t)(unsigned char)frame[2] << 16)
+		| ((uint32_t)(unsigned char)frame[3] << 8)
+		| ((uint32_t)(unsigned char)frame[4]);
+	if ((size_t)msg_len + 5 > frame_len)
+		return 0;
+	if (compressed)
+		*compressed = flag ? 1 : 0;
+	if (payload)
+		*payload = frame + 5;
+	if (payload_len)
+		*payload_len = msg_len;
+	return 1;
 }
 
 static void h2_put_u16(uint8_t *p, uint16_t v)
@@ -145,7 +164,7 @@ static void h2_put_u24(uint8_t *p, uint32_t v)
 	p[2] = (uint8_t)(v & 0xff);
 }
 
-static void h2_put_u32(uint8_t *p, uint32_t v)
+void h2_put_u32(uint8_t *p, uint32_t v)
 {
 	p[0] = (uint8_t)((v >> 24) & 0xff);
 	p[1] = (uint8_t)((v >> 16) & 0xff);
@@ -153,18 +172,18 @@ static void h2_put_u32(uint8_t *p, uint32_t v)
 	p[3] = (uint8_t)(v & 0xff);
 }
 
-static uint32_t h2_get_u24(const uint8_t *p)
+uint32_t h2_get_u24(const uint8_t *p)
 {
 	return ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | (uint32_t)p[2];
 }
 
-static uint32_t h2_get_u32(const uint8_t *p)
+uint32_t h2_get_u32(const uint8_t *p)
 {
 	return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16)
 		| ((uint32_t)p[2] << 8) | (uint32_t)p[3];
 }
 
-static void h2_append_frame(string *out, uint8_t type, uint8_t flags, uint32_t stream_id, const void *payload, size_t payload_len)
+void h2_append_frame(string *out, uint8_t type, uint8_t flags, uint32_t stream_id, const void *payload, size_t payload_len)
 {
 	uint8_t hdr[9];
 
@@ -206,7 +225,7 @@ static void hpack_encode_string_raw(string *out, const char *s, size_t len)
 		string_cat(out, (char *)s, len);
 }
 
-static void hpack_literal_new_name(string *out, const char *name, size_t nlen, const char *value, size_t vlen)
+void hpack_literal_new_name(string *out, const char *name, size_t nlen, const char *value, size_t vlen)
 {
 	/* Literal Header Field without Indexing — New Name (0x00) */
 	string_cat(out, "\x00", 1);
@@ -214,7 +233,7 @@ static void hpack_literal_new_name(string *out, const char *name, size_t nlen, c
 	hpack_encode_string_raw(out, value, vlen);
 }
 
-static void hpack_indexed(string *out, uint32_t index)
+void hpack_indexed(string *out, uint32_t index)
 {
 	hpack_encode_int(out, index, 7, 0x80);
 }
@@ -279,7 +298,7 @@ static int huff_decode(const uint8_t *src, size_t srclen, char *dst, size_t dstm
 					*outlen = o;
 					return 1;
 				}
-				if (o >= dstmax)
+				if (!dstmax || o >= dstmax - 1)
 					return 0;
 				dst[o++] = (char)sym;
 				matched = 1;
@@ -419,32 +438,62 @@ static const char *hpack_static_value(uint32_t idx)
 	}
 }
 
-typedef void (*hpack_header_cb)(void *arg, const char *name, size_t nlen, const char *value, size_t vlen);
+/* hpack_dtable lives in http2_grpc.h so the inbound server can share it. */
 
-/* Minimal decoder-side dynamic table (RFC 7541). Envoy/Istio often insert
- * content-type then reference later names by dynamic index; without this,
- * grpc-status trailers can be skipped and surface as grpc-status=-1. */
-#define HPACK_DYN_MAX 64
-#define HPACK_STATIC_ENTRIES 61
+static size_t hpack_dtable_limit(hpack_dtable *dt)
+{
+	if (!dt)
+		return HPACK_TABLE_SIZE_DEFAULT;
+	if (!dt->ready) {
+		dt->max = HPACK_TABLE_SIZE_DEFAULT;
+		dt->ready = 1;
+	}
+	return dt->max;
+}
 
-typedef struct {
-	char name[128];
-	char value[256];
-	size_t nlen;
-	size_t vlen;
-} hpack_dyn_entry;
+static size_t hpack_entry_bytes(size_t nlen, size_t vlen)
+{
+	return 32u + nlen + vlen;
+}
 
-typedef struct {
-	hpack_dyn_entry e[HPACK_DYN_MAX];
-	size_t n;
-} hpack_dtable;
+static void hpack_dtable_evict_oldest(hpack_dtable *dt)
+{
+	size_t sz;
+
+	if (!dt || !dt->n)
+		return;
+	dt->n--;
+	sz = hpack_entry_bytes(dt->e[dt->n].nlen, dt->e[dt->n].vlen);
+	if (dt->bytes >= sz)
+		dt->bytes -= sz;
+	else
+		dt->bytes = 0;
+}
+
+static int hpack_dtable_set_max(hpack_dtable *dt, size_t max)
+{
+	if (!dt || max > HPACK_TABLE_SIZE_DEFAULT)
+		return 0;
+	dt->max = max;
+	dt->ready = 1;
+	while (dt->n && dt->bytes > dt->max)
+		hpack_dtable_evict_oldest(dt);
+	return 1;
+}
 
 static void hpack_dtable_insert(hpack_dtable *dt, const char *name, size_t nlen, const char *value, size_t vlen)
 {
+	size_t sz;
+	size_t limit;
+
 	if (!dt || !name || nlen >= sizeof(dt->e[0].name) || vlen >= sizeof(dt->e[0].value))
 		return;
-	if (dt->n >= HPACK_DYN_MAX)
-		dt->n = HPACK_DYN_MAX - 1; /* drop oldest (highest index) */
+	limit = hpack_dtable_limit(dt);
+	sz = hpack_entry_bytes(nlen, vlen);
+	while (dt->n && (dt->bytes + sz > limit || dt->n >= HPACK_DYN_MAX))
+		hpack_dtable_evict_oldest(dt);
+	if (sz > limit)
+		return;
 	if (dt->n > 0)
 		memmove(&dt->e[1], &dt->e[0], dt->n * sizeof(dt->e[0]));
 	memcpy(dt->e[0].name, name, nlen);
@@ -455,6 +504,7 @@ static void hpack_dtable_insert(hpack_dtable *dt, const char *name, size_t nlen,
 	dt->e[0].value[vlen] = '\0';
 	dt->e[0].vlen = vlen;
 	dt->n++;
+	dt->bytes += sz;
 }
 
 static int hpack_lookup(hpack_dtable *dt, uint32_t idx, const char **name, size_t *nlen, const char **value, size_t *vlen)
@@ -486,14 +536,15 @@ static int hpack_lookup(hpack_dtable *dt, uint32_t idx, const char **name, size_
 	}
 }
 
-static int hpack_decode_block(const uint8_t *block, size_t block_len, hpack_header_cb cb, void *arg, hpack_dtable *dt)
+int hpack_decode_block(const uint8_t *block, size_t block_len, hpack_header_cb cb, void *arg, hpack_dtable *dt)
 {
 	const uint8_t *p = block;
 	const uint8_t *end = block + block_len;
-	char name[256];
-	char value[1024];
+	char name[H2_HDR_NAME_MAX + 1];
+	char value[H2_HDR_VALUE_MAX + 1];
 	size_t nlen = 0;
 	size_t vlen = 0;
+	int seen_field = 0;
 
 	while (p < end) {
 		uint8_t b = *p;
@@ -510,6 +561,7 @@ static int hpack_decode_block(const uint8_t *block, size_t block_len, hpack_head
 				return 0;
 			if (cb)
 				cb(arg, nn, nnlen, vv, vvlen);
+			seen_field = 1;
 			continue;
 		}
 		if ((b & 0xc0) == 0x40) {
@@ -541,13 +593,17 @@ static int hpack_decode_block(const uint8_t *block, size_t block_len, hpack_head
 			hpack_dtable_insert(dt, name, nlen, value, vlen);
 			if (cb)
 				cb(arg, name, nlen, value, vlen);
+			seen_field = 1;
 			continue;
 		}
 		if ((b & 0xe0) == 0x20) {
-			/* Dynamic table size update — ignore value (MVP keeps a fixed cap). */
+			/* Dynamic table size update must precede header fields (RFC 7541 §4.2). */
+			if (seen_field)
+				return 0;
 			if (!hpack_decode_int(&p, end, 5, &idx))
 				return 0;
-			(void)idx;
+			if (!hpack_dtable_set_max(dt, idx))
+				return 0;
 			continue;
 		}
 		/* Literal without indexing / never indexed */
@@ -576,6 +632,7 @@ static int hpack_decode_block(const uint8_t *block, size_t block_len, hpack_head
 				return 0;
 			if (cb)
 				cb(arg, name, nlen, value, vlen);
+			seen_field = 1;
 		}
 	}
 	return 1;

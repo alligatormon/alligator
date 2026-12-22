@@ -78,6 +78,8 @@ entrypoint {
     tls_revocation_mode [soft|hard];
     tls_ocsp_fetch [background|inline];
     handler <handler>;
+    grpc_max_recv <size>;
+    grpc_max_inflate <size>;
     otlp_traces <name>;
     pingloop <number>;
     metric_aggregation [off|count]; # for counting histograms and counter datatypes as aggregation gateway
@@ -492,16 +494,32 @@ CA bundle для проверки client certificates (mTLS) и валидаци
 - log
 - grok
 - mtail
+- otlp_grpc
 
 Эта опция задаёт handler, обрабатывающий полученные сообщения.
 
-- **prometheus** (default) — Prometheus pull, pushgateway, statsd и graphite push queries.
+- **prometheus** (default) — Prometheus pull, pushgateway, statsd и graphite push queries. Также принимает OTLP HTTP `POST /v1/metrics`, `/v1/logs` и `/v1/traces`, включая `Content-Encoding: gzip`.
 - **rsyslog-impstats** — метрики Rsyslog impstats. См. [rsyslog](https://github.com/alligatormon/alligator/blob/master/doc/parsers/rsyslog.md).
 - **auditd** — строки Linux audit log в формате `key=value`. См. [auditd](https://github.com/alligatormon/alligator/blob/master/doc/parsers/auditd.md).
 - **lang** — пользовательская обработка через внешние lang modules. Требует опцию `lang`. См. [lang](https://github.com/alligatormon/alligator/blob/master/doc/lang.md).
 - **log** — только доставка логов: без парсинга метрик. Входящие байты пересылаются через `log_channel_raw` (см. [configuration — raw stream passthrough](https://github.com/alligatormon/alligator/blob/master/doc/configuration.md#raw-stream-passthrough-log_channel_raw)). Сочетайте с `log_channel_raw` на file/socket transports.
 - **grok** — парсит stream именованным [grok](https://github.com/alligatormon/alligator/blob/master/doc/grok.md) context. Требует опцию `grok`.
 - **mtail** — парсит stream именованной [mtail](https://github.com/alligatormon/alligator/blob/master/doc/mtail/README.md) program. Требует опцию `mtail`.
+- **otlp_grpc** — приём OTLP/gRPC для metrics, logs и traces на отдельном HTTP/2 порту. Cleartext использует prior knowledge; TLS требует ALPN `h2`. Этот handler не обслуживает Prometheus scrape и HTTP `/v1/*`. См. [приём метрик — OTLP/gRPC](metric-receive.md#otlpgrpc).
+
+
+## grpc_max_recv
+По умолчанию: 4m\
+Множественное: нет
+
+Максимальный размер сжатого gRPC message на `handler otlp_grpc`. Принимает число байт или суффикс `k` / `m`. Слишком большой payload отвечает `grpc-status: 8`.
+
+
+## grpc_max_inflate
+По умолчанию: 16m\
+Множественное: нет
+
+Максимальный размер распакованного gzip gRPC message на `handler otlp_grpc`. Принимает число байт или суффикс `k` / `m`. HTTP OTLP gzip ingest использует те же лимиты 4 МиБ / 16 МиБ.
 
 
 ## grok

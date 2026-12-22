@@ -2483,6 +2483,16 @@ char *build_json_from_tokens(config_parser_stat *wstokens, uint64_t token_count)
 							json_array_object_insert(operator_json, "handler", handler_entrypoint);
 						}
 					}
+					else if (!strcmp(context_name, "entrypoint") && !strcmp(operator_name, "grpc_max_recv"))
+					{
+						++i;
+						json_array_object_insert(operator_json, "grpc_max_recv", json_string(wstokens[i].token->s));
+					}
+					else if (!strcmp(context_name, "entrypoint") && !strcmp(operator_name, "grpc_max_inflate"))
+					{
+						++i;
+						json_array_object_insert(operator_json, "grpc_max_inflate", json_string(wstokens[i].token->s));
+					}
 					else if (!strcmp(context_name, "entrypoint") && !strcmp(operator_name, "mapping"))
 					{
 						if (!mapping_entrypoint)

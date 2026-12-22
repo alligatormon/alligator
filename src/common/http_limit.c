@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <pthread.h>
 #include "common/http_limit.h"
 #include "common/logs.h"
@@ -616,7 +617,32 @@ static void http_limit_rule_commit(http_limit_rule *rule, http_limit_plan *plan,
 	}
 }
 
+int http_limit_policy_header_needed(struct context_arg *carg, const char *header_name)
+{
+	uint32_t i, j;
+
+	if (!carg || !carg->http_limit || !header_name || !header_name[0])
+		return 0;
+	for (i = 0; i < carg->http_limit->nrules; i++)
+	{
+		for (j = 0; j < carg->http_limit->rules[i].nkeys; j++)
+		{
+			http_limit_key *k = &carg->http_limit->rules[i].keys[j];
+
+			if (k->kind == HTTP_LIMIT_KEY_HEADER && k->name && !strcasecmp(k->name, header_name))
+				return 1;
+		}
+	}
+	return 0;
+}
+
 int http_limit_check(struct context_arg *carg, struct http_reply_data *http, uint64_t now_ns, uint64_t *retry_after_sec)
+{
+	return http_limit_check_paths(carg, http, NULL, now_ns, retry_after_sec);
+}
+
+int http_limit_check_paths(struct context_arg *carg, struct http_reply_data *http, const char *alt_uri,
+	uint64_t now_ns, uint64_t *retry_after_sec)
 {
 	struct http_limit *lim;
 	uint32_t match[HTTP_LIMIT_RULES_MAX];
@@ -638,7 +664,8 @@ int http_limit_check(struct context_arg *carg, struct http_reply_data *http, uin
 
 	for (i = 0; i < lim->nrules; i++)
 	{
-		if (http_limit_path_match(lim->rules[i].path, uri))
+		if (http_limit_path_match(lim->rules[i].path, uri) ||
+		    (alt_uri && http_limit_path_match(lim->rules[i].path, alt_uri)))
 		{
 			if (nmatch < HTTP_LIMIT_RULES_MAX)
 				match[nmatch++] = i;

@@ -1621,8 +1621,14 @@ void entrypoints_generate_conf(void *funcarg, void* arg)
 		json_array_object_insert(ctx, "handler", json_string("auditd"));
 	else if (carg->parser_handler == &lang_parser_handler)
 		json_array_object_insert(ctx, "handler", json_string("lang"));
+	else if (carg->handler_otlp_grpc)
+		json_array_object_insert(ctx, "handler", json_string("otlp_grpc"));
 	else if (carg->parser_name)
 		json_array_object_insert(ctx, "handler", json_string(carg->parser_name));
+	if (carg->handler_otlp_grpc && carg->grpc_max_recv)
+		json_array_object_insert(ctx, "grpc_max_recv", json_integer((json_int_t)carg->grpc_max_recv));
+	if (carg->handler_otlp_grpc && carg->grpc_max_inflate)
+		json_array_object_insert(ctx, "grpc_max_inflate", json_integer((json_int_t)carg->grpc_max_inflate));
 
 	if (carg->log_ch && carg->log_ch->name && !carg->log_ch->is_default)
 		json_array_object_insert(ctx, "log_channel", json_string(carg->log_ch->name));

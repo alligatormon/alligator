@@ -18,6 +18,7 @@
 #include "common/auth.h"
 #include "common/authorize.h"
 #include "common/http_limit.h"
+#include "common/http2_server.h"
 #include "external/amtail/variables.h"
 #include "vrl/type.h"
 extern aconf *ac;
@@ -31,6 +32,8 @@ context_arg *carg_copy(context_arg *src)
 	carg_inherited_uv_reset(carg);
 	carg->process_spawner_registered = 0;
 	carg->full_body = NULL;
+	carg->http2_server = NULL;
+	carg->http2_out_pending = NULL;
 	carg->mesg = NULL;
 	carg->mesg_len = 0;
 	/* Resolve name is owned by the source. Duplicate it; borrowed parser data stays shared and unflagged. */
@@ -517,6 +520,13 @@ void carg_free(context_arg *carg)
 		carg->http2_send_body = NULL;
 		carg->http2_send_body_len = 0;
 		carg->http2_send_body_off = 0;
+	}
+	if (carg->http2_server) {
+		http2_server_free(carg);
+	}
+	if (carg->http2_out_pending) {
+		string_free(carg->http2_out_pending);
+		carg->http2_out_pending = NULL;
 	}
 
 	if (carg->args)

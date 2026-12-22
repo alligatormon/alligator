@@ -76,6 +76,8 @@ entrypoint {
     tls_revocation_mode [soft|hard];
     tls_ocsp_fetch [background|inline];
     handler <handler>;
+    grpc_max_recv <size>;
+    grpc_max_inflate <size>;
     otlp_traces <name>;
     pingloop <number>;
     metric_aggregation [off|count]; # for counting histograms and counter datatypes as aggregation gateway
@@ -490,16 +492,32 @@ Possible values:
 - log
 - grok
 - mtail
+- otlp_grpc
 
 This option specifies the handler that processes received messages.
 
-- **prometheus** (default) — Prometheus pull, pushgateway, statsd, and graphite push queries.
+- **prometheus** (default) — Prometheus pull, pushgateway, statsd, and graphite push queries. Also accepts OTLP HTTP `POST /v1/metrics`, `/v1/logs`, and `/v1/traces`, including `Content-Encoding: gzip`.
 - **rsyslog-impstats** — Rsyslog impstats metrics. See [rsyslog](https://github.com/alligatormon/alligator/blob/master/doc/parsers/rsyslog.md).
 - **auditd** — Linux audit log lines in `key=value` format. See [auditd](https://github.com/alligatormon/alligator/blob/master/doc/parsers/auditd.md).
 - **lang** — Custom processing via external lang modules. Requires the `lang` option. See [lang](https://github.com/alligatormon/alligator/blob/master/doc/lang.md).
 - **log** — Log shipping only: no metric parsing. Incoming bytes are forwarded via `log_channel_raw` (see [configuration — raw stream passthrough](https://github.com/alligatormon/alligator/blob/master/doc/configuration.md#raw-stream-passthrough-log_channel_raw)). Pair with `log_channel_raw` on file/socket transports.
 - **grok** — Parses the stream with a named [grok](https://github.com/alligatormon/alligator/blob/master/doc/grok.md) context. Requires the `grok` option.
 - **mtail** — Parses the stream with a named [mtail](https://github.com/alligatormon/alligator/blob/master/doc/mtail/README.md) program. Requires the `mtail` option.
+- **otlp_grpc** — OTLP/gRPC ingest for metrics, logs, and traces on a dedicated HTTP/2 port. Cleartext uses prior knowledge; TLS requires ALPN `h2`. This handler does not serve Prometheus scrape or HTTP `/v1/*`. See [receiving metrics — OTLP/gRPC](metric-receive.md#otlpgrpc).
+
+
+## grpc_max_recv
+Default: 4m\
+Plural: no
+
+Maximum compressed gRPC message size on `handler otlp_grpc`. Accepts a byte count or a `k` / `m` suffix. Oversized payloads return `grpc-status: 8`.
+
+
+## grpc_max_inflate
+Default: 16m\
+Plural: no
+
+Maximum inflated size of a gzip gRPC message on `handler otlp_grpc`. Accepts a byte count or a `k` / `m` suffix. HTTP OTLP gzip ingest uses the same 4 MiB / 16 MiB defaults.
 
 
 ## grok

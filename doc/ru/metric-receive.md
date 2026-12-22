@@ -106,12 +106,13 @@ printf 'servers.web01.cpu.user 12.5 %s\n' "$(date +%s)" | nc 127.0.0.1 2003
 
 ## OTLP
 
-OTLP-метрики принимаются на том же HTTP entrypoint с `handler prometheus` по `POST /v1/metrics` — обычный HTTP-путь OpenTelemetry для метрик (в collector по умолчанию порт `4318`; здесь любой настроенный `tcp` / `tls`). Направьте OTLP HTTP exporter на этот listen-адрес; путь остаётся `/v1/metrics`.
+OTLP-метрики принимаются на том же HTTP entrypoint с `handler prometheus` по `POST /v1/metrics` — обычный HTTP-путь OpenTelemetry для метрик (в collector по умолчанию порт `4318`; здесь любой настроенный `tcp` / `tls`). Направьте OTLP HTTP exporter на этот listen-адрес; путь остаётся `/v1/metrics`. OTLP/gRPC exporters используют отдельный listener с `handler otlp_grpc`; см. [OTLP/gRPC](#otlpgrpc) ниже.
 
 Кодировки тела:
 
 - **JSON** — `ExportMetricsServiceRequest` с массивом `resourceMetrics` (по умолчанию, если тело похоже на JSON)
 - **Protobuf** — тот же запрос в OTLP wire format, если `Content-Type` — `application/x-protobuf`, `application/protobuf` или `application/octet-stream`, либо если тело не JSON
+- **gzip** — `Content-Encoding: gzip` распаковывается до разбора JSON или protobuf. Другие кодировки, например `br` или `deflate`, отвечают `415`. Обрезанное gzip-тело или inflate bomb сверх лимита 16 МиБ отвечает `400`.
 
 В хранилище попадают только number data points типа **gauge** и **sum**. Histogram, exponential histogram и summary игнорируются. Монотонный sum помечается как counter для exposition; немонотонные sum и gauge — как gauge. Каждый push **заменяет** значение серии (абсолютные значения OTLP), а не прибавляет, как StatsD `|c`.
 
@@ -157,11 +158,11 @@ curl -sS -D- http://127.0.0.1:4318/v1/metrics \
 
 `metric_filter`, `add_label` и `metricstransform` на этом пути работают так же, как для StatsD / Pushgateway. Auth на entrypoint закрывает `/v1/metrics` вместе с остальными HTTP-push.
 
-Ограничения относительно полноценного OpenTelemetry Collector для **метрик**: **только HTTP** (нет приёма OTLP/gRPC на `:4317`). Чтобы **отправлять** метрики наружу как OTLP, используйте [action](action.md) с `serializer otlp`, `otlp_protobuf` или `otlp_grpc`.
+HTTP-приём по-прежнему сохраняет только number points типа gauge и sum. Histogram, exponential histogram и summary игнорируются. Чтобы **отправлять** метрики наружу как OTLP, используйте [action](action.md) с `serializer otlp`, `otlp_protobuf` или `otlp_grpc`.
 
 ## OTLP logs
 
-OTLP-логи принимаются на том же HTTP entrypoint с `handler prometheus` по `POST /v1/logs` (JSON или protobuf, те же правила Content-Type, что у `/v1/metrics`). Каждый `logRecord` становится одним flat JSON document в `log_channel_out`:
+OTLP-логи принимаются на том же HTTP entrypoint с `handler prometheus` по `POST /v1/logs` (JSON или protobuf, те же правила Content-Type, что у `/v1/metrics`, включая `Content-Encoding: gzip`). Каждый `logRecord` становится одним flat JSON document в `log_channel_out`:
 
 | OTLP | поле документа |
 |------|----------------|
@@ -195,15 +196,15 @@ entrypoint {
 
 Ответ как у metrics: `202` + `{"linesOk":N,"linesInvalid":M}`; любой invalid record → `400` с теми же счётчиками. Метрики: `alligator_otlp_logs_records_total{result}`, `alligator_otlp_logs_requests_total{status}`.
 
-Нет приёма OTLP/gRPC на `:4317`. Сжатые gzip тела ingest не принимаются.
+gRPC-экспорт логов идёт на `handler otlp_grpc` на отдельном порту; см. [OTLP/gRPC](#otlpgrpc).
 
 ## OTLP traces
 
-OTLP traces принимаются на том же HTTP entrypoint с `handler prometheus` по `POST /v1/traces` (JSON или protobuf, те же правила Content-Type, что у `/v1/metrics`). HTTP-приём metrics, logs и traces завершён. Приём OTLP/gRPC на `:4317` и gzip ingest оставлены на потом.
+OTLP traces принимаются на том же HTTP entrypoint с `handler prometheus` по `POST /v1/traces` (JSON или protobuf, те же правила Content-Type, что у `/v1/metrics`, включая `Content-Encoding: gzip`). gRPC-экспорт traces идёт на `handler otlp_grpc`; см. [OTLP/gRPC](#otlpgrpc).
 
 Каждый span обрабатывается отдельно. В лог-строках остаётся `trace_id`, поэтому хранилище логов может их сгруппировать; waterfall рисует Jaeger или Tempo после `forward`. Tail sampling и service graph остаются на этих бэкендах:
 
-- **Forward.** Если задан `otlp_traces { forward <url>; forward_enable on; }`, исходные байты запроса и `Content-Type` ставятся в очередь на этот Jaeger / OTLP HTTP URL (async HTTP oneshots). Ingest handler не ждёт бэкенд. Локальные фильтры метрик/логов не меняют пересылаемый payload. Одновременно допускается до **64** незавершённых forward; лишние payload отбрасываются (`alligator_otlp_traces_forward_total{result="drop"}`). У каждого forward свой ключ aggregator (monotonic id), параллельные POST на один URL не схлопываются. `user:pass@host` в URL уходит как HTTP Basic auth на бэкенд (пароль в лог не пишется). TLS forward — обычная клиентская проверка для хоста Jaeger; сертификат/ключ/CA **сервера** entrypoint не подставляются как клиентские к Jaeger. `forward_enable off` сохраняет URL в конфиге, но отключает forward после reload (`/conf` возвращает `forward_enable`).
+- **Forward.** Если задан `otlp_traces { forward <url>; forward_enable on; }`, payload ingest и `Content-Type` ставятся в очередь на этот Jaeger / OTLP HTTP URL (async HTTP oneshots). Gzip-тело сначала распаковывается, затем пересылается с исходным `Content-Type` (JSON или protobuf). Ingest handler не ждёт бэкенд. Локальные фильтры метрик/логов не меняют пересылаемый payload. Одновременно допускается до **64** незавершённых forward; лишние payload отбрасываются (`alligator_otlp_traces_forward_total{result="drop"}`). У каждого forward свой ключ aggregator (monotonic id), параллельные POST на один URL не схлопываются. `user:pass@host` в URL уходит как HTTP Basic auth на бэкенд (пароль в лог не пишется). TLS forward — обычная клиентская проверка для хоста Jaeger; сертификат/ключ/CA **сервера** entrypoint не подставляются как клиентские к Jaeger. `forward_enable off` сохраняет URL в конфиге, но отключает forward после reload (`/conf` возвращает `forward_enable`).
 - **Метрики.** RED counters и histogram длительности с жёстким allowlist лейблов. Лейблы по умолчанию: `service.name`, `span.name`, `span.kind`, `status.code`. `trace_id`, `span_id`, `db.statement`, `url.full` и user id никогда не становятся metric labels. Виды span по умолчанию: `server`, `client`, `consumer`, `producer`. `internal` исключён, пока его явно не указать в `include_kind`.
 - **Логи.** Один JSON document на span и на span event в `log_channel_out`, по умолчанию **только ошибки**. В каждой строке есть `trace_id`. Опциональный entrypoint `vrl` remap'ит document так же, как для `/v1/logs`. Исключаемые attributes по умолчанию: `db.statement`, `http.request.header.authorization`.
 
@@ -294,7 +295,52 @@ curl -sS -D- http://127.0.0.1:4318/v1/traces \
 
 `GET /v1/traces` (и `GET /v1/metrics`, `GET /v1/logs`) отвечает **405** — эти пути не для scrape.
 
-Gzip ingest (`Content-Encoding: gzip`) отвечает `415`. Отключите сжатие в SDK exporter. `authorize` entrypoint и лимиты размера тела действуют как для остальных push на том же listener.
+`authorize` entrypoint и лимиты размера тела действуют как для остальных push на том же listener. `Content-Encoding: gzip` принимается; `br` и `deflate` по-прежнему отвечают `415`.
+
+## OTLP/gRPC
+
+Стандартные OpenTelemetry gRPC exporters говорят на HTTP/2, а не на HTTP-пути `/v1/*`. Их направляют на отдельный entrypoint. Такие exporters часто ходят на порт `4317`; Alligator слушает тот `tcp` или `tls`, который вы задали.
+
+```
+entrypoint {
+    handler otlp_grpc;
+    tcp 4317;
+    ttl 5m;
+    allow 10.0.0.0/8;
+    log_channel_out otlp-logs;
+    otlp_traces default;
+    # grpc_max_recv 4m;
+    # grpc_max_inflate 16m;
+}
+```
+
+Cleartext-клиенты используют HTTP/2 prior knowledge (`PRI * HTTP/2.0`). h2c Upgrade нет, и этот listener не обслуживает `/metrics`, `/api/v1` и HTTP `/v1/metrics|logs|traces`. Scrape и HTTP ingest оставляйте на `handler prometheus`.
+
+На `tls` listener выбирает ALPN `h2` и закрывает клиентов, которые его не согласовали.
+
+Только unary Export:
+
+- `/opentelemetry.proto.collector.metrics.v1.MetricsService/Export`
+- `/opentelemetry.proto.collector.logs.v1.LogsService/Export`
+- `/opentelemetry.proto.collector.trace.v1.TraceService/Export`
+
+Успешный вызов возвращает HTTP/2 `:status 200`, `content-type: application/grpc`, несжатый Export response и trailer `grpc-status: 0`. Ошибки тоже идут с HTTP/2 `200` и gRPC trailer: `12` неизвестный method, `3` плохой content-type / gzip / protobuf, `9` отклонённый `limit { }` в конфиге, `16` нет auth, `7` отклонённый auth или authorize, `8` rate limit или payload сверх лимита, `14` нет parser context. Отказ `allow` ACL закрывает TCP-соединение до любого HTTP/2 или gRPC ответа (trailer `grpc-status` не отправляется).
+
+gzip принимается, когда gRPC compress flag равен `1` и `grpc-encoding` — `gzip`. Сервер объявляет `grpc-accept-encoding: gzip`. Ответы остаются несжатыми. Лимиты по умолчанию: 4 МиБ compressed (`grpc_max_recv`) и 16 МиБ inflated (`grpc_max_inflate`). На одном соединении допускается не больше 32 одновременных streams.
+
+`allow`, `auth`, `authorize`, `limit`, `log_channel_out` и `otlp_traces` используют ту же политику entrypoint, что и HTTP ingest. Auth читается из gRPC metadata (`authorization`, настроенные authorize header/cookie и значения `bind header`), а не из HTTP/1 тела `401`. Правила rate-limit могут задаваться путём Export выше или соответствующим HTTP-путём (`/v1/metrics`, `/v1/logs`, `/v1/traces`); явное правило на Export-path по-прежнему матчит только этот RPC. Отклонённый блок `limit { }` не оставляет gRPC без лимита — Export завершается с `grpc-status: 9`. Обработка traces совпадает с HTTP `/v1/traces`: RED-метрики, опциональные логи ошибок и опциональный HTTP protobuf forward после inflate.
+
+Счётчики: `alligator_otlp_grpc_requests_total{signal,status}`, `alligator_otlp_grpc_connections_total`, `alligator_otlp_grpc_streams_total`, `alligator_otlp_grpc_gzip_total{result}`, `alligator_otlp_grpc_auth_failures_total` и `alligator_otlp_grpc_drops_total`.
+
+Оставшиеся ограничения относительно полного Collector: только unary Export (нет streaming RPC и Jaeger Query), только gzip (`deflate` / `snappy` / `zstd` отвечают `12`), HTTP/1 и HTTP/2 не мультиплексируются на одном порту.
+
+Направьте exporter на тот же listen-адрес, что у entrypoint. Для примера выше:
+
+```
+OTEL_EXPORTER_OTLP_PROTOCOL=grpc
+OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4317
+OTEL_EXPORTER_OTLP_COMPRESSION=gzip
+```
 
 ## Кластер, gauge и несколько хостов
 

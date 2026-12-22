@@ -13,6 +13,8 @@
 #include "common/rtime.h"
 #include "common/revocation.h"
 #include "common/http_entrypoint.h"
+#include "common/http2_server.h"
+#include "common/http2_grpc.h"
 #include "common/authorize.h"
 #include "common/auth.h"
 #include "main.h"
@@ -28,6 +30,9 @@ static void tcp_server_deferred_release(uv_timer_t *timer);
 static void tcp_server_release_client(context_arg *carg);
 static void tcp_server_write_complete(context_arg *carg, int status);
 static int tcp_server_try_dispatch(context_arg *carg);
+static int tcp_server_try_dispatch_grpc(context_arg *carg);
+static int tcp_server_grpc_write(context_arg *carg, string *out);
+static void tcp_server_begin_shutdown(context_arg *carg);
 void tcp_server_written(uv_write_t *req, int status);
 void tls_server_written(uv_write_t *req, int status);
 void tcp_server_shutdown_client(uv_shutdown_t *req, int status);
@@ -91,6 +96,82 @@ static int tcp_server_send_response(context_arg *carg, string *str)
 	return ret;
 }
 
+static int tcp_server_grpc_write(context_arg *carg, string *out)
+{
+	context_arg *srv_carg;
+	char *body;
+	size_t len;
+	int ret;
+
+	if (!carg || !out) {
+		if (out)
+			string_free(out);
+		return -1;
+	}
+	if (!out->l) {
+		string_free(out);
+		return 0;
+	}
+	if (carg->http_write_pending) {
+		if (!carg->http2_out_pending)
+			carg->http2_out_pending = out;
+		else {
+			string_cat(carg->http2_out_pending, out->s, out->l);
+			string_free(out);
+		}
+		return 0;
+	}
+
+	srv_carg = carg->srv_carg;
+	body = out->s;
+	len = out->l;
+	out->s = NULL;
+	string_free(out);
+
+	carg->write_req.data = carg;
+	carg->http_write_pending = 1;
+	carg->response_buffer = uv_buf_init(body, (unsigned int)len);
+	if (srv_carg)
+		srv_carg->write_bytes_counter += len;
+	if (!carg->tls)
+		ret = uv_write(&carg->write_req, (uv_stream_t *)&carg->client, &carg->response_buffer, 1, tcp_server_written);
+	else
+		ret = tls_write(carg, (uv_stream_t *)&carg->client, body, len, tls_server_written);
+	if (ret) {
+		free(body);
+		carg->response_buffer = uv_buf_init(NULL, 0);
+		carg->http_write_pending = 0;
+		return -1;
+	}
+	return 0;
+}
+
+static int tcp_server_try_dispatch_grpc(context_arg *carg)
+{
+	string *out;
+	int rc;
+
+	if (!carg->full_body)
+		carg->full_body = string_init(carg->buffer_request_size ? carg->buffer_request_size : 4096);
+	if (!carg->full_body || !carg->full_body->l)
+		return 0;
+
+	carg->body_read = 1;
+	out = string_init(512);
+	if (!out)
+		return 0;
+	rc = http2_server_feed(carg, out);
+	if (out->l)
+		tcp_server_grpc_write(carg, out);
+	else
+		string_free(out);
+	carg->http2_idle_ping = 0;
+	tcp_server_http_idle_arm(carg);
+	if (rc < 0 && !carg->http_write_pending)
+		tcp_server_begin_shutdown(carg);
+	return 1;
+}
+
 static int tcp_server_try_dispatch(context_arg *carg)
 {
 	http_reply_data *hrdata;
@@ -101,6 +182,9 @@ static int tcp_server_try_dispatch(context_arg *carg)
 
 	if (carg->http_write_pending || uv_is_closing((uv_handle_t*)&carg->client))
 		return 0;
+
+	if (carg->handler_otlp_grpc)
+		return tcp_server_try_dispatch_grpc(carg);
 
 	if (!carg->full_body || !carg->full_body->l)
 		return 0;
@@ -196,12 +280,18 @@ static void tcp_server_release_client(context_arg *carg)
 	 * Do not require parser_handler here — that silently dropped push metrics
 	 * on 3.2.0. Still skip when entrypoint auth is configured so raw TCP
 	 * cannot bypass HTTP auth. */
-	if (!carg->body_read && carg->full_body)
+	if (!carg->body_read && carg->full_body && !carg->handler_otlp_grpc)
 	{
 		if (http_entrypoint_auth_configured(carg))
 			carglog(carg, L_DEBUG, "tcp server: skip raw parser on close (auth configured) key=%s\n", carg->key);
 		else
 			alligator_multiparser(carg->full_body->s, carg->full_body->l, carg->parser_handler, NULL, carg);
+	}
+
+	http2_server_free(carg);
+	if (carg->http2_out_pending) {
+		string_free(carg->http2_out_pending);
+		carg->http2_out_pending = NULL;
 	}
 
 	if (carg->tls)
@@ -298,6 +388,13 @@ static void tcp_server_begin_shutdown(context_arg *carg)
 		return;
 	if (carg->shutdown_time.sec || carg->shutdown_time.nsec)
 		return;
+	if (carg->handler_otlp_grpc && !carg->http_write_pending) {
+		string *goaway = string_init(32);
+		if (goaway) {
+			http2_server_goaway(carg, goaway);
+			tcp_server_grpc_write(carg, goaway);
+		}
+	}
 
 	carg->shutdown_req.data = carg;
 	carg->shutdown_time = setrtime();
@@ -327,6 +424,19 @@ static void tcp_server_http_idle_cb(uv_timer_t *handle)
 	if (!carg)
 		return;
 
+	if (carg->handler_otlp_grpc) {
+		if (!carg->http2_idle_ping && !carg->http_write_pending) {
+			string *ping = string_init(32);
+			carg->http2_idle_ping = 1;
+			if (ping) {
+				uint8_t payload[8] = { 'a', 'l', 'l', 'i', 'g', 'a', 't', 'r' };
+				h2_append_frame(ping, H2_FRAME_PING, 0, 0, payload, sizeof(payload));
+				tcp_server_grpc_write(carg, ping);
+			}
+			tcp_server_http_idle_arm(carg);
+			return;
+		}
+	}
 	carglog(carg, L_DEBUG, "tcp server: http idle timeout, closing client key=%s\n", carg->key);
 	tcp_server_close_client(carg);
 }
@@ -340,7 +450,7 @@ static void tcp_server_http_idle_arm(context_arg *carg)
 		return;
 
 	policy = carg->srv_carg;
-	if (!policy->http_keepalive || carg->http_close_after_response)
+	if (!carg->handler_otlp_grpc && (!policy->http_keepalive || carg->http_close_after_response))
 		return;
 
 	sec = policy->http_idle_timeout_sec;
@@ -366,6 +476,23 @@ static void tcp_server_http_idle_stop(context_arg *carg)
 		uv_timer_stop(carg->http_idle_timer);
 }
 
+/* Returns 1 when another pipelined HTTP request may be dispatched. */
+static int tcp_server_nongrpc_http_post_write(context_arg *carg, int status)
+{
+	if (!carg || !carg->response_buffer.base || strncmp(carg->response_buffer.base, "HTTP", 4))
+		return 0;
+	if (http_entrypoint_should_shutdown(carg, status))
+	{
+		carglog(carg, L_DEBUG, "tcp server: shutting down http client key=%s host=%s port=%s tls=%d\n", carg->key, carg->host, carg->port, carg->tls);
+		tcp_server_begin_shutdown(carg);
+		return 0;
+	}
+	http_entrypoint_consume_request(carg);
+	http_entrypoint_reset_request_state(carg);
+	tcp_server_http_idle_arm(carg);
+	return 1;
+}
+
 static void tcp_server_write_complete(context_arg *carg, int status)
 {
 	if (!carg)
@@ -373,21 +500,18 @@ static void tcp_server_write_complete(context_arg *carg, int status)
 
 	carg->http_write_pending = 0;
 
-	if (carg->response_buffer.base && !strncmp(carg->response_buffer.base, "HTTP", 4))
+	if (!carg->handler_otlp_grpc)
+		return;
+
+	if (carg->http2_out_pending && carg->http2_out_pending->l)
 	{
-		if (http_entrypoint_should_shutdown(carg, status))
-		{
-			carglog(carg, L_DEBUG, "tcp server: shutting down http client key=%s host=%s port=%s tls=%d\n", carg->key, carg->host, carg->port, carg->tls);
-			tcp_server_begin_shutdown(carg);
-		}
-		else
-		{
-			http_entrypoint_consume_request(carg);
-			http_entrypoint_reset_request_state(carg);
-			tcp_server_http_idle_arm(carg);
-			tcp_server_try_dispatch(carg);
-		}
+		string *pending = carg->http2_out_pending;
+		carg->http2_out_pending = NULL;
+		tcp_server_grpc_write(carg, pending);
 	}
+	else if (!carg->http_write_pending)
+		tcp_server_try_dispatch(carg);
+	(void)status;
 }
 
 void tcp_server_written(uv_write_t* req, int status)
@@ -398,13 +522,30 @@ void tcp_server_written(uv_write_t* req, int status)
 	(srv_carg->write_counter)++;
 	carg->write_time_finish = setrtime();
 
-	tcp_server_write_complete(carg, status);
-
-	if (carg->response_buffer.base)
+	if (carg->handler_otlp_grpc)
 	{
-		carglog(carg, L_DEBUG, "tcp server: wrote and freeing key=%s host=%s port=%s tls=%d status=%d\n", carg->key, carg->host, carg->port, carg->tls, status);
-		free(carg->response_buffer.base);
-		carg->response_buffer = uv_buf_init(NULL, 0);
+		if (carg->response_buffer.base)
+		{
+			carglog(carg, L_DEBUG, "tcp server: wrote and freeing key=%s host=%s port=%s tls=%d status=%d\n", carg->key, carg->host, carg->port, carg->tls, status);
+			free(carg->response_buffer.base);
+			carg->response_buffer = uv_buf_init(NULL, 0);
+		}
+		tcp_server_write_complete(carg, status);
+		return;
+	}
+
+	carg->http_write_pending = 0;
+	{
+		int dispatch = tcp_server_nongrpc_http_post_write(carg, status);
+
+		if (carg->response_buffer.base)
+		{
+			carglog(carg, L_DEBUG, "tcp server: wrote and freeing key=%s host=%s port=%s tls=%d status=%d\n", carg->key, carg->host, carg->port, carg->tls, status);
+			free(carg->response_buffer.base);
+			carg->response_buffer = uv_buf_init(NULL, 0);
+		}
+		if (dispatch)
+			tcp_server_try_dispatch(carg);
 	}
 }
 
@@ -415,14 +556,36 @@ void tls_server_written(uv_write_t* req, int status) {
 		carglog(carg, L_ERROR, "tcp server: write failed key=%s host=%s port=%s tls=%d status=%d error=%s\n", carg->key, carg->host, carg->port, carg->tls, status, uv_strerror(status));
 	else
 		carglog(carg, L_DEBUG, "tcp server: wrote key=%s host=%s port=%s tls=%d status=%d\n", carg->key, carg->host, carg->port, carg->tls, status);
-	tcp_server_write_complete(carg, status);
-	free(carg->write_buffer.base);
-	carg->write_buffer.len = 0;
-	carg->write_buffer.base = 0;
-	if (carg->response_buffer.base)
+	if (carg->handler_otlp_grpc)
 	{
-		free(carg->response_buffer.base);
-		carg->response_buffer = uv_buf_init(NULL, 0);
+		if (carg->write_buffer.base)
+		{
+			free(carg->write_buffer.base);
+			carg->write_buffer.len = 0;
+			carg->write_buffer.base = 0;
+		}
+		if (carg->response_buffer.base)
+		{
+			free(carg->response_buffer.base);
+			carg->response_buffer = uv_buf_init(NULL, 0);
+		}
+		tcp_server_write_complete(carg, status);
+		return;
+	}
+	carg->http_write_pending = 0;
+	{
+		int dispatch = tcp_server_nongrpc_http_post_write(carg, status);
+
+		free(carg->write_buffer.base);
+		carg->write_buffer.len = 0;
+		carg->write_buffer.base = 0;
+		if (carg->response_buffer.base)
+		{
+			free(carg->response_buffer.base);
+			carg->response_buffer = uv_buf_init(NULL, 0);
+		}
+		if (dispatch)
+			tcp_server_try_dispatch(carg);
 	}
 }
 
@@ -440,6 +603,15 @@ int do_tls_handshake_server(context_arg *carg) {
 
 		if (hs_ret == 1) {
 			carg->tls_handshake_done = 1;
+			if (carg->handler_otlp_grpc) {
+				const unsigned char *alpn = NULL;
+				unsigned int alpn_len = 0;
+				SSL_get0_alpn_selected(carg->ssl, &alpn, &alpn_len);
+				if (!(alpn_len == 2 && alpn && alpn[0] == 'h' && alpn[1] == '2')) {
+					carglog(carg, L_ERROR, "tcp server: otlp_grpc requires ALPN h2 key=%s\n", carg->key);
+					return -1;
+				}
+			}
 
 			X509 *cert = SSL_get_peer_certificate(carg->ssl);
 			if (cert) {
@@ -518,11 +690,17 @@ void tcp_server_read_data(uv_stream_t* stream, ssize_t nread, char *base)
 
 	if (base && nread > 0)
 	{
+		size_t new_len = carg->full_body->l + (size_t)nread;
+
+		if (carg->handler_otlp_grpc && http2_server_grpc_full_body_overlimit(carg, new_len))
+		{
+			carglog(carg, L_DEBUG, "tcp server: otlp_grpc recv cap exceeded key=%s host=%s port=%s tls=%d pending_write=%d body=%zu\n",
+				carg->key, carg->host, carg->port, carg->tls, carg->http_write_pending, new_len);
+			tcp_server_close_client(carg);
+			return;
+		}
 		srv_carg->read_bytes_counter += nread;
-		if (nread >= 65536)
-			string_cat(carg->full_body, base, nread);
-		else
-			string_cat(carg->full_body, base, nread);
+		string_cat(carg->full_body, base, nread);
 	}
 
 	tcp_server_try_dispatch(carg);
@@ -611,6 +789,9 @@ void tcp_server_connected(uv_stream_t* stream, int status)
 	carg->srv_carg = srv_carg;
 	carg->client.data = carg;
 	carg->curr_ttl = carg->ttl;
+	carg->http2_server = NULL;
+	carg->http2_out_pending = NULL;
+	carg->full_body = NULL;
 
 	if (uv_tcp_nodelay(&carg->client, 1)) {
 		tcp_server_close_client(carg);

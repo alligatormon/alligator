@@ -68,6 +68,27 @@ void ssl_info_callback(const SSL *ssl, int where, int ret) {
         glog(L_TRACE, "SSL error in %s: %d\n", SSL_state_string_long(ssl), ret);
 }
 
+static int tls_alpn_select_h2(SSL *ssl, const unsigned char **out, unsigned char *outlen,
+	const unsigned char *in, unsigned int inlen, void *arg)
+{
+	unsigned int i = 0;
+
+	(void)ssl;
+	(void)arg;
+	while (i < inlen) {
+		unsigned int n = in[i];
+		if (i + 1 + n > inlen)
+			break;
+		if (n == 2 && in[i + 1] == 'h' && in[i + 2] == '2') {
+			*out = in + i + 1;
+			*outlen = 2;
+			return SSL_TLSEXT_ERR_OK;
+		}
+		i += 1 + n;
+	}
+	return SSL_TLSEXT_ERR_ALERT_FATAL;
+}
+
 int tls_context_init(context_arg *carg, enum ssl_mode mode, int verify, const char *ca, const char * certfile, const char* keyfile, const char *servername, const char *crl)
 {
 	/* DNS retry calls this again after a failed connect cleared carg->lock
@@ -145,6 +166,10 @@ int tls_context_init(context_arg *carg, enum ssl_mode mode, int verify, const ch
 			return 0;
 		}
 		carglog(carg, L_DEBUG, "TLS loaded CRL file: %s\n", carg->rev.crl_file);
+	}
+
+	if (mode == SSLMODE_SERVER && carg->handler_otlp_grpc) {
+		SSL_CTX_set_alpn_select_cb(carg->ssl_ctx, tls_alpn_select_h2, NULL);
 	}
 
 	if (mode == SSLMODE_SERVER && carg->tls_verify_client)

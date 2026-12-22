@@ -28,6 +28,17 @@
 #include "common/entrypoint.h"
 #include "query/promql.h"
 #include "common/http.h"
+#include "common/gzip.h"
+#include "common/http2_grpc.h"
+#include "common/http2_server.h"
+#include "common/auth.h"
+#include "parsers/otlp_grpc.h"
+#include "parsers/otlp.h"
+#include "parsers/otlp_traces.h"
+#include "common/authorize.h"
+#include "common/http_limit.h"
+#include "common/protobuf_wire.h"
+#include "parsers/multiparser.h"
 #include "action/type.h"
 #include "api/api.h"
 #include "x509/type.h"
@@ -4488,6 +4499,973 @@ static void test_otlp_grpc_frame_and_http2(void)
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, (int)carg.parser_status);
 }
 
+static int ut_gzip_buf(const unsigned char *in, size_t in_len, unsigned char *out, size_t out_max, size_t *out_len)
+{
+	return gzip_deflate((const char *)in, in_len, (char *)out, out_max, out_len);
+}
+
+static void test_gzip_and_otlp_http_gzip(void)
+{
+	const char *plain = "{\"resourceMetrics\":[]}";
+	unsigned char gz[256];
+	size_t gz_len = 0;
+	char out[64];
+	size_t out_len = 0;
+	char *alloc = NULL;
+	context_arg carg;
+	http_reply_data hd;
+	string *resp;
+
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+		ut_gzip_buf((const unsigned char *)plain, strlen(plain), gz, sizeof(gz), &gz_len));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+		gzip_inflate((const char *)gz, gz_len, out, sizeof(out), &out_len));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, (int)strlen(plain), (int)out_len);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, memcmp(out, plain, out_len));
+
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, -1,
+		gzip_inflate((const char *)gz, gz_len > 2 ? gz_len - 2 : 1, out, sizeof(out), &out_len));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, -1,
+		gzip_inflate("not-gzip", 8, out, sizeof(out), &out_len));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, -1,
+		gzip_inflate((const char *)gz, gz_len, out, 4, &out_len));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, -1,
+		gzip_inflate_alloc((const char *)gz, gz_len, 4096, 4, &alloc, &out_len));
+	{
+		unsigned char trail[260];
+		memcpy(trail, gz, gz_len);
+		trail[gz_len] = 'x';
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, -1,
+			gzip_inflate((const char *)trail, gz_len + 1, out, sizeof(out), &out_len));
+	}
+
+	memset(&carg, 0, sizeof(carg));
+	memset(&hd, 0, sizeof(hd));
+	hd.method = HTTP_METHOD_POST;
+	hd.headers = "Content-Type: application/json\r\nContent-Encoding: gzip\r\n";
+	hd.body = (char *)gz;
+	hd.body_size = gz_len;
+	resp = string_init(256);
+	otlp_metrics_ingest_handler(resp, &hd, NULL, &carg);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(resp->s, "202") != NULL);
+	string_free(resp);
+
+	hd.headers = "Content-Type: application/json\r\nContent-Encoding: br\r\n";
+	resp = string_init(256);
+	otlp_metrics_ingest_handler(resp, &hd, NULL, &carg);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(resp->s, "415") != NULL);
+	string_free(resp);
+
+	{
+		const char *logs = "{\"resourceLogs\":[]}";
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+			ut_gzip_buf((const unsigned char *)logs, strlen(logs), gz, sizeof(gz), &gz_len));
+		hd.headers = "Content-Type: application/json\r\nContent-Encoding: gzip\r\n";
+		hd.body = (char *)gz;
+		hd.body_size = gz_len;
+		resp = string_init(256);
+		otlp_logs_ingest_handler(resp, &hd, NULL, &carg);
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(resp->s, "202") != NULL);
+		string_free(resp);
+	}
+	{
+		const char *traces = "{\"resourceSpans\":[]}";
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+			ut_gzip_buf((const unsigned char *)traces, strlen(traces), gz, sizeof(gz), &gz_len));
+		hd.headers = "Content-Type: application/json\r\nContent-Encoding: gzip\r\n";
+		hd.body = (char *)gz;
+		hd.body_size = gz_len;
+		resp = string_init(256);
+		otlp_traces_ingest_handler(resp, &hd, NULL, &carg);
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(resp->s, "202") != NULL);
+		string_free(resp);
+	}
+	{
+		static const char pb[] = { 0x0a, 0x00 };
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+			ut_gzip_buf((const unsigned char *)pb, sizeof(pb), gz, sizeof(gz), &gz_len));
+		hd.headers = "Content-Type: application/x-protobuf\r\nContent-Encoding: gzip\r\n";
+		hd.body = (char *)gz;
+		hd.body_size = gz_len;
+		resp = string_init(256);
+		otlp_metrics_ingest_handler(resp, &hd, NULL, &carg);
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(resp->s, "202") != NULL);
+		string_free(resp);
+		resp = string_init(256);
+		otlp_logs_ingest_handler(resp, &hd, NULL, &carg);
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(resp->s, "202") != NULL);
+		string_free(resp);
+		resp = string_init(256);
+		otlp_traces_ingest_handler(resp, &hd, NULL, &carg);
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(resp->s, "202") != NULL);
+		string_free(resp);
+	}
+
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+		gzip_inflate_alloc((const char *)gz, gz_len, 4096, 4096, &alloc, &out_len));
+	free(alloc);
+}
+
+static void ut_h2_client_export(string *wire, const char *path, const char *proto, size_t proto_len, int gzip_msg)
+{
+	string *hdrs = string_init(256);
+	string *framed;
+	unsigned char gz[256];
+	size_t gz_len = 0;
+	const char *payload = proto;
+	size_t payload_len = proto_len;
+	uint8_t settings_ack_skip;
+
+	(void)settings_ack_skip;
+	string_cat(wire, (char *)H2_CLIENT_PREFACE, H2_CLIENT_PREFACE_LEN);
+	h2_append_frame(wire, H2_FRAME_SETTINGS, 0, 0, NULL, 0);
+	hpack_indexed(hdrs, 3);
+	hpack_indexed(hdrs, 6);
+	hpack_literal_new_name(hdrs, ":path", 5, path, strlen(path));
+	hpack_literal_new_name(hdrs, ":authority", 10, "127.0.0.1", 9);
+	hpack_literal_new_name(hdrs, "content-type", 12, "application/grpc", 16);
+	hpack_literal_new_name(hdrs, "te", 2, "trailers", 8);
+	if (gzip_msg) {
+		hpack_literal_new_name(hdrs, "grpc-encoding", 13, "gzip", 4);
+		ut_gzip_buf((const unsigned char *)proto, proto_len, gz, sizeof(gz), &gz_len);
+		payload = (const char *)gz;
+		payload_len = gz_len;
+	}
+	h2_append_frame(wire, H2_FRAME_HEADERS, H2_FLAG_END_HEADERS, 1, hdrs->s, hdrs->l);
+	string_free(hdrs);
+	framed = string_init(8 + payload_len);
+	framed->s[framed->l++] = gzip_msg ? 1 : 0;
+	framed->s[framed->l++] = (char)((payload_len >> 24) & 0xff);
+	framed->s[framed->l++] = (char)((payload_len >> 16) & 0xff);
+	framed->s[framed->l++] = (char)((payload_len >> 8) & 0xff);
+	framed->s[framed->l++] = (char)(payload_len & 0xff);
+	if (payload_len)
+		string_cat(framed, (char *)payload, payload_len);
+	h2_append_frame(wire, H2_FRAME_DATA, H2_FLAG_END_STREAM, 1, framed->s, framed->l);
+	string_free(framed);
+}
+
+static int ut_h2_has_frame(const string *out, uint8_t want_type, uint8_t want_flags)
+{
+	size_t off = 0;
+	const uint8_t *p = (const uint8_t *)out->s;
+
+	while (off + 9 <= out->l) {
+		uint32_t flen = h2_get_u24(p + off);
+		uint8_t type = p[off + 3];
+		uint8_t flags = p[off + 4];
+		if (off + 9 + flen > out->l)
+			return 0;
+		if (type == want_type && (flags & want_flags) == want_flags)
+			return 1;
+		off += 9 + flen;
+	}
+	return 0;
+}
+
+static int ut_h2_grpc_status_is(const string *out, const char *want)
+{
+	size_t off = 0;
+	const uint8_t *p = (const uint8_t *)out->s;
+	size_t wlen = strlen(want);
+
+	while (off + 9 <= out->l) {
+		uint32_t flen = h2_get_u24(p + off);
+		uint8_t type = p[off + 3];
+		const char *hit;
+		if (off + 9 + flen > out->l)
+			return 0;
+		if (type == H2_FRAME_HEADERS && flen) {
+			hit = ut_memmem(out->s + off + 9, flen, "grpc-status", 11);
+			if (hit) {
+				size_t left = (size_t)((out->s + off + 9 + flen) - hit);
+				if (left >= 11 + 1 + wlen && (unsigned char)hit[11] == (unsigned char)wlen &&
+				    !memcmp(hit + 12, want, wlen))
+					return 1;
+			}
+		}
+		off += 9 + flen;
+	}
+	return 0;
+}
+
+typedef struct {
+	char name[64];
+	char value[64];
+	int n;
+} ut_hpack_last;
+
+static void ut_hpack_last_cb(void *arg, const char *name, size_t nlen, const char *value, size_t vlen)
+{
+	ut_hpack_last *st = arg;
+
+	if (!st || !name || nlen >= sizeof(st->name) || vlen >= sizeof(st->value))
+		return;
+	memcpy(st->name, name, nlen);
+	st->name[nlen] = '\0';
+	memcpy(st->value, value ? value : "", vlen);
+	st->value[vlen] = '\0';
+	st->n++;
+}
+
+static void ut_hpack_add_indexed(string *block, const char *name, const char *value)
+{
+	unsigned char b;
+
+	b = 0x40;
+	string_cat(block, (char *)&b, 1);
+	b = (unsigned char)strlen(name);
+	string_cat(block, (char *)&b, 1);
+	string_cat(block, (char *)name, strlen(name));
+	b = (unsigned char)strlen(value);
+	string_cat(block, (char *)&b, 1);
+	string_cat(block, (char *)value, strlen(value));
+}
+
+static void test_hpack_dynamic_table_byte_limit(void)
+{
+	hpack_dtable dt;
+	string *block = string_init(256);
+	ut_hpack_last last;
+	int i;
+	char value[8];
+	uint32_t oldest;
+
+	memset(&dt, 0, sizeof(dt));
+	memset(&last, 0, sizeof(last));
+	for (i = 0; i < 70; i++) {
+		snprintf(value, sizeof(value), "%d", i);
+		block->l = 0;
+		ut_hpack_add_indexed(block, "x-probe", value);
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+			hpack_decode_block((const uint8_t *)block->s, block->l, ut_hpack_last_cb, &last, &dt));
+	}
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 70, (int)dt.n);
+	oldest = HPACK_STATIC_ENTRIES + (uint32_t)dt.n;
+	block->l = 0;
+	{
+		unsigned char idx = (unsigned char)(0x80 | oldest);
+		/* oldest index 131 needs a multi-byte HPACK integer; encode explicitly. */
+		if (oldest < 127) {
+			string_cat(block, (char *)&idx, 1);
+		} else {
+			unsigned char pref = 0x80 | 0x7f;
+			unsigned char rest = (unsigned char)(oldest - 127);
+			string_cat(block, (char *)&pref, 1);
+			string_cat(block, (char *)&rest, 1);
+		}
+	}
+	memset(&last, 0, sizeof(last));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+		hpack_decode_block((const uint8_t *)block->s, block->l, ut_hpack_last_cb, &last, &dt));
+	assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "x-probe", last.name);
+	assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "0", last.value);
+	string_free(block);
+}
+
+typedef struct {
+	char name[64];
+	char value[H2_HDR_VALUE_MAX + 2];
+	size_t vlen;
+	int n;
+} ut_hpack_long_last;
+
+static void ut_hpack_long_cb(void *arg, const char *name, size_t nlen, const char *value, size_t vlen)
+{
+	ut_hpack_long_last *st = arg;
+
+	if (!st || !name || nlen >= sizeof(st->name) || vlen >= sizeof(st->value))
+		return;
+	memcpy(st->name, name, nlen);
+	st->name[nlen] = '\0';
+	memcpy(st->value, value ? value : "", vlen);
+	st->value[vlen] = '\0';
+	st->vlen = vlen;
+	st->n++;
+}
+
+static void test_hpack_long_header_value(void)
+{
+	hpack_dtable dt;
+	string *block;
+	char value_ok[H2_HDR_VALUE_MAX + 1];
+	char value_long[H2_HDR_VALUE_MAX + 2];
+	ut_hpack_long_last last;
+
+	memset(&dt, 0, sizeof(dt));
+	memset(&last, 0, sizeof(last));
+	memset(value_ok, 'b', H2_HDR_VALUE_MAX);
+	value_ok[H2_HDR_VALUE_MAX] = '\0';
+
+	block = string_init(128);
+	hpack_literal_new_name(block, "authorization", 13, value_ok, H2_HDR_VALUE_MAX);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+		hpack_decode_block((const uint8_t *)block->s, block->l, ut_hpack_long_cb, &last, &dt));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, (int)H2_HDR_VALUE_MAX, (int)last.vlen);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 'b', (int)last.value[0]);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 'b', (int)last.value[H2_HDR_VALUE_MAX - 1]);
+	string_free(block);
+
+	/* 1024-byte bearer values must decode (regression: old 1023 cap). */
+	memset(&dt, 0, sizeof(dt));
+	memset(&last, 0, sizeof(last));
+	memset(value_ok, 't', 1024);
+	value_ok[1024] = '\0';
+	block = string_init(128);
+	hpack_literal_new_name(block, "authorization", 13, value_ok, 1024);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+		hpack_decode_block((const uint8_t *)block->s, block->l, ut_hpack_long_cb, &last, &dt));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1024, (int)last.vlen);
+	string_free(block);
+
+	memset(value_long, 'x', H2_HDR_VALUE_MAX + 1);
+	value_long[H2_HDR_VALUE_MAX + 1] = '\0';
+	block = string_init(128);
+	hpack_literal_new_name(block, "authorization", 13, value_long, H2_HDR_VALUE_MAX + 1);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+		hpack_decode_block((const uint8_t *)block->s, block->l, ut_hpack_long_cb, &last, &dt));
+	string_free(block);
+}
+
+/* RFC 7541 Huffman for 'a' only (test encoder; bits=5, code=0x3). */
+static void ut_hpack_huffman_encode_a(string *out, size_t count)
+{
+	uint64_t acc = 0;
+	uint8_t bits = 0;
+	size_t i;
+	const uint8_t sym_bits = 5;
+	const uint32_t sym_code = 0x3;
+
+	for (i = 0; i < count; i++) {
+		acc = (acc << sym_bits) | sym_code;
+		bits = (uint8_t)(bits + sym_bits);
+		while (bits >= 8) {
+			uint8_t b = (uint8_t)((acc >> (bits - 8)) & 0xff);
+
+			string_cat(out, (char *)&b, 1);
+			bits = (uint8_t)(bits - 8);
+		}
+	}
+	if (bits) {
+		uint8_t b = (uint8_t)(((acc << (8 - bits)) & 0xff) | ((1u << (8 - bits)) - 1u));
+
+		string_cat(out, (char *)&b, 1);
+	}
+}
+
+static void ut_hpack_encode_int7(string *out, uint32_t value, uint8_t first_byte_hi)
+{
+	uint32_t max = 127;
+	uint8_t b;
+
+	if (value < max) {
+		b = (uint8_t)(first_byte_hi | value);
+		string_cat(out, (char *)&b, 1);
+		return;
+	}
+	b = (uint8_t)(first_byte_hi | max);
+	string_cat(out, (char *)&b, 1);
+	value -= max;
+	while (value >= 128) {
+		b = (uint8_t)((value & 0x7f) | 0x80);
+		string_cat(out, (char *)&b, 1);
+		value >>= 7;
+	}
+	b = (uint8_t)value;
+	string_cat(out, (char *)&b, 1);
+}
+
+static void ut_hpack_literal_huffman_value(string *block, const char *name, size_t nlen, size_t decoded_len)
+{
+	string *huff = string_init(decoded_len + 8);
+
+	ut_hpack_huffman_encode_a(huff, decoded_len);
+	string_cat(block, "\x00", 1);
+	ut_hpack_encode_int7(block, (uint32_t)nlen, 0);
+	if (nlen && name)
+		string_cat(block, (char *)name, nlen);
+	ut_hpack_encode_int7(block, (uint32_t)huff->l, 0x80);
+	if (huff->l)
+		string_cat(block, huff->s, huff->l);
+	string_free(huff);
+}
+
+static void test_hpack_huffman_value_max(void)
+{
+	hpack_dtable dt;
+	string *block;
+	ut_hpack_long_last last;
+
+	memset(&dt, 0, sizeof(dt));
+	memset(&last, 0, sizeof(last));
+	block = string_init(16384);
+	ut_hpack_literal_huffman_value(block, "authorization", 13, H2_HDR_VALUE_MAX);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+		hpack_decode_block((const uint8_t *)block->s, block->l, ut_hpack_long_cb, &last, &dt));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, (int)H2_HDR_VALUE_MAX, (int)last.vlen);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 'a', (int)last.value[0]);
+	string_free(block);
+
+	memset(&dt, 0, sizeof(dt));
+	memset(&last, 0, sizeof(last));
+	block = string_init(16384);
+	ut_hpack_literal_huffman_value(block, "authorization", 13, (size_t)H2_HDR_VALUE_MAX + 1);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+		hpack_decode_block((const uint8_t *)block->s, block->l, ut_hpack_long_cb, &last, &dt));
+	string_free(block);
+}
+
+static string *ut_otlp_wrap_metrics_export(string *dp)
+{
+	string *gauge;
+	string *metric;
+	string *scope;
+	string *rm;
+	string *req;
+
+	gauge = string_init(64);
+	metric = string_init(64);
+	scope = string_init(64);
+	rm = string_init(64);
+	req = string_init(64);
+	pbwire_write_field_lenmsg(gauge, 1, dp);
+	pbwire_write_len(metric, "m", 1);
+	pbwire_write_field_lenmsg(metric, 5, gauge);
+	pbwire_write_field_lenmsg(scope, 2, metric);
+	pbwire_write_field_lenmsg(rm, 2, scope);
+	pbwire_write_field_lenmsg(req, 1, rm);
+	string_free(gauge);
+	string_free(metric);
+	string_free(scope);
+	string_free(rm);
+	return req;
+}
+
+static void test_otlp_metrics_logs_protobuf_truncation(void)
+{
+	context_arg carg = {0};
+	uint64_t ok = 0;
+	uint64_t bad = 0;
+	static const char empty_rm[] = { 0x0a, 0x00 };
+	static const char trunc_metrics[] = { 0x0a, 0x05, 0x12, 0x03, 0x0a, 0x01 };
+	static const char trunc_logs[] = { 0x0a, 0x05, 0x12, 0x03, 0x0a, 0x01 };
+	http_reply_data hd = {0};
+	otlp_grpc_call call;
+	char msg[64];
+	string *resp;
+
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+		otlp_ingest_resource_metrics_protobuf(empty_rm, sizeof(empty_rm), &carg, &ok, &bad));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+		otlp_ingest_resource_metrics_protobuf(trunc_metrics, sizeof(trunc_metrics), &carg, &ok, &bad));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+		otlp_ingest_resource_logs_protobuf(trunc_logs, sizeof(trunc_logs), &carg, &ok, &bad));
+
+	hd.method = HTTP_METHOD_POST;
+	hd.uri = "/v1/metrics";
+	hd.body = (char *)trunc_metrics;
+	hd.body_size = sizeof(trunc_metrics);
+	hd.headers = "Content-Type: application/x-protobuf\r\n";
+	resp = string_init(256);
+	otlp_metrics_ingest_handler(resp, &hd, NULL, &carg);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(resp->s, "400") != NULL);
+	string_free(resp);
+
+	hd.uri = "/v1/logs";
+	hd.body = (char *)trunc_logs;
+	hd.body_size = sizeof(trunc_logs);
+	resp = string_init(256);
+	otlp_logs_ingest_handler(resp, &hd, NULL, &carg);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(resp->s, "400") != NULL);
+	string_free(resp);
+
+	{
+		static const uint8_t dp_trunc[] = {
+			0x21, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf0, 0x3f,
+			0x3a, 0x05, 0x0a, 0x02
+		};
+		string *dp;
+		string *body;
+		int st = 0;
+
+		ok = bad = 0;
+		dp = string_init(sizeof(dp_trunc));
+		string_cat(dp, (char *)dp_trunc, sizeof(dp_trunc));
+		body = ut_otlp_wrap_metrics_export(dp);
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+			otlp_ingest_resource_metrics_protobuf(body->s, body->l, &carg, &ok, &bad));
+		hd.uri = "/v1/metrics";
+		hd.body = body->s;
+		hd.body_size = body->l;
+		resp = string_init(256);
+		otlp_metrics_ingest_handler(resp, &hd, NULL, &carg);
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(resp->s, "400") != NULL);
+		string_free(resp);
+		memset(&call, 0, sizeof(call));
+		call.method = "POST";
+		call.path = OTLP_GRPC_METRICS_PATH;
+		call.content_type = "application/grpc";
+		call.body = body->s;
+		call.body_len = body->l;
+		otlp_grpc_export(&carg, &call, &st, msg, sizeof(msg), &resp);
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, GRPC_STATUS_INVALID_ARGUMENT, st);
+		if (resp)
+			string_free(resp);
+		string_free(body);
+		string_free(dp);
+	}
+
+	{
+		static const uint8_t log_trunc[] = {
+			0x09, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+			0x32, 0x04, 0x0a, 0x02
+		};
+		string *lr;
+		string *scope;
+		string *rm;
+		string *body;
+
+		ok = bad = 0;
+		lr = string_init(sizeof(log_trunc));
+		string_cat(lr, (char *)log_trunc, sizeof(log_trunc));
+		scope = string_init(32);
+		rm = string_init(32);
+		body = string_init(32);
+		pbwire_write_field_lenmsg(scope, 2, lr);
+		pbwire_write_field_lenmsg(rm, 2, scope);
+		pbwire_write_field_lenmsg(body, 1, rm);
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+			otlp_ingest_resource_logs_protobuf(body->s, body->l, &carg, &ok, &bad));
+		hd.uri = "/v1/logs";
+		hd.body = body->s;
+		hd.body_size = body->l;
+		resp = string_init(256);
+		otlp_logs_ingest_handler(resp, &hd, NULL, &carg);
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(resp->s, "400") != NULL);
+		string_free(resp);
+		string_free(body);
+		string_free(rm);
+		string_free(scope);
+		string_free(lr);
+	}
+
+	{
+		static const uint8_t span_trunc[] = {
+			0x0a, 0x08, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
+			0x4a, 0x03, 0x0a, 0x01
+		};
+		string *sp;
+		string *scope;
+		string *rm;
+		string *body;
+		int parsed;
+
+		ok = bad = 0;
+		sp = string_init(sizeof(span_trunc));
+		string_cat(sp, (char *)span_trunc, sizeof(span_trunc));
+		scope = string_init(32);
+		rm = string_init(32);
+		body = string_init(32);
+		pbwire_write_field_lenmsg(scope, 2, sp);
+		pbwire_write_field_lenmsg(rm, 2, scope);
+		pbwire_write_field_lenmsg(body, 1, rm);
+		parsed = otlp_traces_ingest_protobuf_rpc(body->s, body->l, &carg, &ok, &bad);
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, -1, parsed);
+		hd.uri = "/v1/traces";
+		hd.body = body->s;
+		hd.body_size = body->l;
+		resp = string_init(256);
+		otlp_traces_ingest_handler(resp, &hd, NULL, &carg);
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(resp->s, "400") != NULL);
+		string_free(resp);
+		string_free(body);
+		string_free(rm);
+		string_free(scope);
+		string_free(sp);
+	}
+}
+
+static void test_otlp_grpc_authorize_bind_header(void)
+{
+	context_arg carg;
+	otlp_grpc_call call;
+	char code[AUTHORIZE_HEX_LEN + 1];
+	char vals[2][64];
+	const char *bind_vals[2];
+	uint64_t bucket;
+	int st;
+	char msg[64];
+	string *resp = NULL;
+	static const char pb[] = { 0x0a, 0x00 };
+
+	memset(&carg, 0, sizeof(carg));
+	memset(&call, 0, sizeof(call));
+	carg.authorize_secret = strdup("master");
+	carg.authorize_period = 3600;
+	carg.authorize_validate = AUTHORIZE_VALIDATE_HEADER;
+	carg.authorize_header_name = strdup("X-Alligator-Auth");
+	strlcpy(carg.authorize_peer, "198.51.100.4", sizeof(carg.authorize_peer));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, authorize_bind_add(&carg, AUTHORIZE_BIND_REMOTE_ADDR, NULL));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, authorize_bind_add(&carg, AUTHORIZE_BIND_HEADER, "X-Client"));
+	bucket = (uint64_t)time(NULL) / carg.authorize_period;
+	strlcpy(vals[0], "198.51.100.4", sizeof(vals[0]));
+	strlcpy(vals[1], "tenant-a", sizeof(vals[1]));
+	bind_vals[0] = vals[0];
+	bind_vals[1] = vals[1];
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+		authorize_compute_bound("master", bucket, carg.authorize_binds, carg.authorize_bind_count, bind_vals, code));
+
+	call.method = "POST";
+	call.path = OTLP_GRPC_METRICS_PATH;
+	call.content_type = "application/grpc";
+	call.authorize_header = code;
+	call.policy_headers = "X-Client: tenant-a\r\n";
+	call.policy_headers_size = strlen(call.policy_headers);
+	call.body = pb;
+	call.body_len = sizeof(pb);
+	otlp_grpc_export(&carg, &call, &st, msg, sizeof(msg), &resp);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, GRPC_STATUS_OK, st);
+	if (resp)
+		string_free(resp);
+
+	call.policy_headers = "X-Client: wrong\r\n";
+	call.policy_headers_size = strlen(call.policy_headers);
+	st = -1;
+	otlp_grpc_export(&carg, &call, &st, msg, sizeof(msg), &resp);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, GRPC_STATUS_PERMISSION_DENIED, st);
+	if (resp)
+		string_free(resp);
+
+	authorize_binds_free(carg.authorize_binds, carg.authorize_bind_count);
+	free(carg.authorize_secret);
+	free(carg.authorize_header_name);
+}
+
+static void test_otlp_grpc_limit_config_and_path(void)
+{
+	context_arg carg;
+	otlp_grpc_call call;
+	json_t *jlim;
+	int st;
+	char msg[64];
+	string *resp = NULL;
+	static const char pb[] = { 0x0a, 0x00 };
+
+	memset(&carg, 0, sizeof(carg));
+	memset(&call, 0, sizeof(call));
+	carg.http_limit_config_error = 1;
+	call.method = "POST";
+	call.path = OTLP_GRPC_METRICS_PATH;
+	call.content_type = "application/grpc";
+	call.body = pb;
+	call.body_len = sizeof(pb);
+	otlp_grpc_export(&carg, &call, &st, msg, sizeof(msg), &resp);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, GRPC_STATUS_FAILED_PRECONDITION, st);
+	if (resp)
+		string_free(resp);
+
+	memset(&carg, 0, sizeof(carg));
+	jlim = json_loads("[{\"path\":\"/v1/metrics\",\"rps\":1}]", 0, NULL);
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, jlim);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, http_limit_apply_json(&carg, jlim));
+	json_decref(jlim);
+	call.method = "POST";
+	call.path = OTLP_GRPC_METRICS_PATH;
+	call.content_type = "application/grpc";
+	call.body = pb;
+	call.body_len = sizeof(pb);
+	otlp_grpc_export(&carg, &call, &st, msg, sizeof(msg), &resp);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, GRPC_STATUS_OK, st);
+	if (resp)
+		string_free(resp);
+	st = -1;
+	otlp_grpc_export(&carg, &call, &st, msg, sizeof(msg), &resp);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, GRPC_STATUS_RESOURCE_EXHAUSTED, st);
+	if (resp)
+		string_free(resp);
+	http_limit_decref(carg.http_limit);
+}
+
+static void test_otlp_grpc_full_body_recv_cap(void)
+{
+	context_arg carg;
+	size_t lim;
+	size_t custom;
+
+	memset(&carg, 0, sizeof(carg));
+	lim = http2_server_grpc_full_body_limit(&carg);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+		http2_server_grpc_full_body_overlimit(&carg, lim));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+		http2_server_grpc_full_body_overlimit(&carg, lim + 1));
+
+	carg.grpc_max_recv = 4096;
+	custom = http2_server_grpc_full_body_limit(&carg);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__,
+		(int128_t)(4096u + 65536u + H2_CLIENT_PREFACE_LEN), (int128_t)custom);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+		http2_server_grpc_full_body_overlimit(&carg, custom));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+		http2_server_grpc_full_body_overlimit(&carg, custom + 1));
+}
+
+static void test_otlp_grpc_authorize_no_stack_free(void)
+{
+	context_arg carg;
+	otlp_grpc_call call;
+	char stack_cookie[512];
+	char stack_authz[H2_HDR_VALUE_MAX + 1];
+	char code[AUTHORIZE_HEX_LEN + 1];
+	uint64_t bucket;
+	int st = -1;
+	char msg[64];
+	string *resp = NULL;
+	static const char pb[] = { 0x0a, 0x00 };
+
+	memset(&carg, 0, sizeof(carg));
+	memset(&call, 0, sizeof(call));
+	carg.authorize_secret = strdup("master");
+	carg.authorize_period = 3600;
+	carg.authorize_cookie_name = strdup("alligator_auth");
+	bucket = (uint64_t)time(NULL) / carg.authorize_period;
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, authorize_compute("master", bucket, code));
+	snprintf(stack_cookie, sizeof(stack_cookie), "alligator_auth=%s", code);
+	strlcpy(stack_authz, code, sizeof(stack_authz));
+
+	call.method = "POST";
+	call.path = OTLP_GRPC_METRICS_PATH;
+	call.content_type = "application/grpc";
+	call.cookie = stack_cookie;
+	call.authorize_header = stack_authz;
+	call.body = pb;
+	call.body_len = sizeof(pb);
+	otlp_grpc_export(&carg, &call, &st, msg, sizeof(msg), &resp);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, GRPC_STATUS_OK, st);
+	if (resp)
+		string_free(resp);
+	free(carg.authorize_secret);
+	free(carg.authorize_cookie_name);
+}
+
+static void test_otlp_grpc_unsafe_auth_metadata(void)
+{
+	context_arg carg;
+	string *wire = string_init(512);
+	string *hdrs = string_init(256);
+	string *framed;
+	string *out = string_init(512);
+	int rc;
+	static const char pb[] = { 0x0a, 0x00 };
+	/* CRLF in cookie must not synthesize extra header lines in otlp_grpc rebuild. */
+	const char *evil_cookie = "a=1\r\nx-alligator-auth: injected";
+
+	memset(&carg, 0, sizeof(carg));
+	carg.handler_otlp_grpc = 1;
+	carg.full_body = string_init(1024);
+	string_cat(wire, (char *)H2_CLIENT_PREFACE, H2_CLIENT_PREFACE_LEN);
+	h2_append_frame(wire, H2_FRAME_SETTINGS, 0, 0, NULL, 0);
+	hpack_indexed(hdrs, 3);
+	hpack_indexed(hdrs, 6);
+	hpack_literal_new_name(hdrs, ":path", 5, OTLP_GRPC_METRICS_PATH, strlen(OTLP_GRPC_METRICS_PATH));
+	hpack_literal_new_name(hdrs, ":authority", 10, "127.0.0.1", 9);
+	hpack_literal_new_name(hdrs, "content-type", 12, "application/grpc", 16);
+	hpack_literal_new_name(hdrs, "te", 2, "trailers", 8);
+	hpack_literal_new_name(hdrs, "cookie", 6, evil_cookie, strlen(evil_cookie));
+	h2_append_frame(wire, H2_FRAME_HEADERS, H2_FLAG_END_HEADERS, 1, hdrs->s, hdrs->l);
+	string_free(hdrs);
+	framed = string_init(8 + sizeof(pb));
+	framed->s[framed->l++] = 0;
+	framed->s[framed->l++] = 0;
+	framed->s[framed->l++] = 0;
+	framed->s[framed->l++] = 0;
+	framed->s[framed->l++] = (char)sizeof(pb);
+	string_cat(framed, (char *)pb, sizeof(pb));
+	h2_append_frame(wire, H2_FRAME_DATA, H2_FLAG_END_STREAM, 1, framed->s, framed->l);
+	string_free(framed);
+	string_cat(carg.full_body, wire->s, wire->l);
+	rc = http2_server_feed(&carg, out);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, rc);
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, ut_h2_grpc_status_is(out, "0"));
+	http2_server_free(&carg);
+	string_free(carg.full_body);
+	string_free(wire);
+	string_free(out);
+}
+
+static void test_otlp_grpc_server_export(void)
+{
+	static const char pb[] = { 0x0a, 0x00 };
+	const char *paths[3] = { OTLP_GRPC_METRICS_PATH, OTLP_GRPC_LOGS_PATH, OTLP_GRPC_TRACES_PATH };
+	int i;
+	int gzip_msg;
+
+	for (gzip_msg = 0; gzip_msg <= 1; gzip_msg++) {
+		for (i = 0; i < 3; i++) {
+			context_arg carg;
+			string *wire = string_init(512);
+			string *out = string_init(512);
+			int rc;
+
+			memset(&carg, 0, sizeof(carg));
+			carg.handler_otlp_grpc = 1;
+			carg.full_body = string_init(1024);
+			ut_h2_client_export(wire, paths[i], pb, sizeof(pb), gzip_msg);
+			string_cat(carg.full_body, wire->s, wire->l);
+			rc = http2_server_feed(&carg, out);
+			assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, rc);
+			assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, out->l > 9);
+			assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, ut_h2_grpc_status_is(out, "0"));
+			http2_server_free(&carg);
+			string_free(carg.full_body);
+			string_free(wire);
+			string_free(out);
+		}
+	}
+
+	{
+		context_arg carg;
+		string *out = string_init(256);
+		memset(&carg, 0, sizeof(carg));
+		carg.handler_otlp_grpc = 1;
+		carg.full_body = string_init(64);
+		string_cat(carg.full_body, (char *)H2_CLIENT_PREFACE, H2_CLIENT_PREFACE_LEN);
+		h2_append_frame(carg.full_body, H2_FRAME_SETTINGS, 0, 0, NULL, 0);
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, http2_server_feed(&carg, out));
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, ut_h2_has_frame(out, H2_FRAME_SETTINGS, H2_FLAG_ACK));
+		http2_server_free(&carg);
+		string_free(carg.full_body);
+		string_free(out);
+	}
+
+	{
+		context_arg carg;
+		string *out = string_init(256);
+		uint8_t ping[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+		memset(&carg, 0, sizeof(carg));
+		carg.handler_otlp_grpc = 1;
+		carg.full_body = string_init(64);
+		string_cat(carg.full_body, (char *)H2_CLIENT_PREFACE, H2_CLIENT_PREFACE_LEN);
+		h2_append_frame(carg.full_body, H2_FRAME_PING, 0, 0, ping, sizeof(ping));
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, http2_server_feed(&carg, out));
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, ut_h2_has_frame(out, H2_FRAME_PING, H2_FLAG_ACK));
+		http2_server_free(&carg);
+		string_free(carg.full_body);
+		string_free(out);
+	}
+
+	{
+		context_arg carg;
+		otlp_grpc_call call;
+		int st = -1;
+		char msg[64];
+		string *resp = NULL;
+		alligator_ht *auth;
+
+		memset(&carg, 0, sizeof(carg));
+		memset(&call, 0, sizeof(call));
+		auth = alligator_ht_init(NULL);
+		http_auth_push(auth, "secret-token");
+		carg.auth_bearer = auth;
+		carg.auth_header = "Authorization";
+		call.method = "POST";
+		call.path = OTLP_GRPC_METRICS_PATH;
+		call.content_type = "application/grpc";
+		call.body = pb;
+		call.body_len = sizeof(pb);
+		otlp_grpc_export(&carg, &call, &st, msg, sizeof(msg), &resp);
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 16, st);
+		if (resp)
+			string_free(resp);
+	}
+
+	{
+		context_arg carg;
+		string *wire = string_init(256);
+		string *out = string_init(256);
+		memset(&carg, 0, sizeof(carg));
+		carg.handler_otlp_grpc = 1;
+		carg.full_body = string_init(256);
+		ut_h2_client_export(wire, "/no.such.Service/Export", pb, sizeof(pb), 0);
+		string_cat(carg.full_body, wire->s, wire->l);
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, http2_server_feed(&carg, out));
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, ut_h2_grpc_status_is(out, "12"));
+		http2_server_free(&carg);
+		string_free(carg.full_body);
+		string_free(wire);
+		string_free(out);
+	}
+
+	{
+		context_arg carg;
+		string *wire = string_init(256);
+		string *out = string_init(256);
+		static const char bad[] = "not-protobuf";
+		memset(&carg, 0, sizeof(carg));
+		carg.handler_otlp_grpc = 1;
+		carg.full_body = string_init(256);
+		ut_h2_client_export(wire, OTLP_GRPC_METRICS_PATH, bad, sizeof(bad) - 1, 0);
+		string_cat(carg.full_body, wire->s, wire->l);
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, http2_server_feed(&carg, out));
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, ut_h2_grpc_status_is(out, "3"));
+		http2_server_free(&carg);
+		string_free(carg.full_body);
+		string_free(wire);
+		string_free(out);
+	}
+
+	{
+		context_arg carg;
+		string *out = string_init(64);
+		memset(&carg, 0, sizeof(carg));
+		carg.handler_otlp_grpc = 1;
+		carg.full_body = string_init(64);
+		string_cat(carg.full_body, (char *)H2_CLIENT_PREFACE, H2_CLIENT_PREFACE_LEN);
+		string_cat(carg.full_body, "\x00\x00\x10", 3);
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, http2_server_feed(&carg, out));
+		http2_server_free(&carg);
+		string_free(carg.full_body);
+		string_free(out);
+	}
+
+	{
+		context_arg carg;
+		string *wire = string_init(512);
+		string *hdrs = string_init(256);
+		string *framed;
+		string *out = string_init(512);
+		static const char pb[] = { 0x0a, 0x00 };
+
+		memset(&carg, 0, sizeof(carg));
+		carg.handler_otlp_grpc = 1;
+		carg.full_body = string_init(1024);
+		string_cat(wire, (char *)H2_CLIENT_PREFACE, H2_CLIENT_PREFACE_LEN);
+		h2_append_frame(wire, H2_FRAME_SETTINGS, 0, 0, NULL, 0);
+		hpack_indexed(hdrs, 3);
+		hpack_indexed(hdrs, 6);
+		hpack_literal_new_name(hdrs, ":path", 5, OTLP_GRPC_METRICS_PATH, strlen(OTLP_GRPC_METRICS_PATH));
+		hpack_literal_new_name(hdrs, "content-type", 12, "application/grpc", 16);
+		h2_append_frame(wire, H2_FRAME_HEADERS, H2_FLAG_END_HEADERS, 1, hdrs->s, hdrs->l);
+		string_free(hdrs);
+		framed = string_init(8 + sizeof(pb));
+		framed->s[framed->l++] = 0;
+		framed->s[framed->l++] = 0;
+		framed->s[framed->l++] = 0;
+		framed->s[framed->l++] = 0;
+		framed->s[framed->l++] = (char)sizeof(pb);
+		string_cat(framed, (char *)pb, sizeof(pb));
+		h2_append_frame(wire, H2_FRAME_DATA, 0, 1, framed->s, framed->l);
+		string_free(framed);
+		h2_append_frame(wire, H2_FRAME_HEADERS, H2_FLAG_END_HEADERS | H2_FLAG_END_STREAM, 1, NULL, 0);
+		string_cat(carg.full_body, wire->s, wire->l);
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, http2_server_feed(&carg, out));
+		assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, ut_h2_grpc_status_is(out, "0"));
+		http2_server_free(&carg);
+		string_free(carg.full_body);
+		string_free(wire);
+		string_free(out);
+	}
+}
+
 static void test_serializer_carbon2_format(void)
 {
     int64_t v = 11;
@@ -5834,6 +6812,17 @@ static void run_helpers_and_events_suites(void)
     test_serialize_name_transform_no_self_deadlock();
     test_metric_str_build_name_transform_no_self_deadlock();
     test_otlp_grpc_frame_and_http2();
+    test_gzip_and_otlp_http_gzip();
+    test_hpack_dynamic_table_byte_limit();
+    test_hpack_long_header_value();
+    test_hpack_huffman_value_max();
+    test_otlp_metrics_logs_protobuf_truncation();
+    test_otlp_grpc_authorize_bind_header();
+    test_otlp_grpc_limit_config_and_path();
+    test_otlp_grpc_full_body_recv_cap();
+    test_otlp_grpc_authorize_no_stack_free();
+    test_otlp_grpc_unsafe_auth_metadata();
+    test_otlp_grpc_server_export();
     test_serializer_carbon2_format();
     test_serializer_dogstatsd_format();
     test_serializer_dynatrace_format();
