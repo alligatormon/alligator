@@ -11,6 +11,7 @@
 #include "x509/type.h"
 #include "common/selector.h"
 #include "parsers/multiparser.h"
+#include "parsers/jmx.h"
 #include "common/units.h"
 #include "common/logs.h"
 #include "events/tls.h"
@@ -23,6 +24,7 @@
 #include "common/http2_grpc.h"
 #include "common/url.h"
 #include <errno.h>
+#include <limits.h>
 #include <sys/stat.h>
 extern aconf* ac;
 
@@ -135,6 +137,130 @@ void tcp_client_fail_session(context_arg *carg)
 	tcp_client_notify_handler_empty(carg);
 	tcp_client_close((uv_handle_t *)&carg->client);
 }
+
+static int tcp_client_is_jmx(const context_arg *carg)
+{
+	return carg && carg->parser_name && !strcmp(carg->parser_name, "jmx");
+}
+
+typedef struct jmx_write_req {
+	uv_write_t req;
+	uv_buf_t buf;
+	context_arg *carg;
+} jmx_write_req;
+
+static void tcp_client_jmx_written(uv_write_t *req, int status)
+{
+	jmx_write_req *wr = req ? req->data : NULL;
+	context_arg *carg;
+
+	if (!wr)
+		return;
+	carg = wr->carg;
+	if (status && carg)
+		carglog(carg, L_ERROR, "tcp client: jmx write failed key=%s host=%s port=%s error=%s\n",
+			carg->key, carg->host, carg->port, uv_strerror(status));
+	free(wr->buf.base);
+	free(wr);
+}
+
+static int jmx_queue_write(context_arg *carg, uv_stream_t *stream, char *copy, size_t len)
+{
+	jmx_write_req *wr;
+
+	if (!carg || !stream || !copy || !len || len > UINT_MAX) {
+		free(copy);
+		return 0;
+	}
+	wr = calloc(1, sizeof(*wr));
+	if (!wr) {
+		free(copy);
+		return 0;
+	}
+	wr->carg = carg;
+	wr->buf = uv_buf_init(copy, (unsigned int)len);
+	wr->req.data = wr;
+	carg->write_time = setrtime();
+	if (uv_write(&wr->req, stream, &wr->buf, 1, tcp_client_jmx_written)) {
+		free(copy);
+		free(wr);
+		return 0;
+	}
+	carg->write_bytes_counter += len;
+	(carg->write_counter)++;
+	return 1;
+}
+
+static int jmx_tls_write(context_arg *carg, const void *data, size_t len)
+{
+	uv_stream_t *stream;
+	size_t total = 0;
+	size_t pending;
+	size_t tls_bytes = 0;
+	char *cipher;
+
+	if (!carg || !carg->ssl || !data || !len)
+		return 0;
+	stream = carg->connect.handle ? carg->connect.handle : (uv_stream_t *)&carg->client;
+	while (total < len) {
+		size_t written = 0;
+		int rc = SSL_write_ex(carg->ssl, (const char *)data + total, len - total, &written);
+		if (rc == 1) {
+			total += written;
+			continue;
+		}
+		tls_io_check_shutdown_need(carg, SSL_get_error(carg->ssl, rc), (int)written);
+		break;
+	}
+	if (total != len)
+		return 0;
+	pending = (size_t)BIO_ctrl_pending(carg->wbio);
+	if (!pending)
+		return 0;
+	cipher = calloc(1, pending);
+	if (!cipher)
+		return 0;
+	if (BIO_read_ex(carg->wbio, cipher, pending, &tls_bytes) != 1 || !tls_bytes) {
+		free(cipher);
+		return 0;
+	}
+	return jmx_queue_write(carg, stream, cipher, tls_bytes);
+}
+
+int tcp_client_write(context_arg *carg, const void *data, size_t len)
+{
+	char *copy;
+
+	if (!carg || !data || !len)
+		return 0;
+	if (carg->tls && carg->tls_handshake_done)
+		return jmx_tls_write(carg, data, len);
+	copy = malloc(len);
+	if (!copy)
+		return 0;
+	memcpy(copy, data, len);
+	return jmx_queue_write(carg, (uv_stream_t *)&carg->client, copy, len);
+}
+
+static const char *jmx_close_reason(const context_arg *carg)
+{
+	if (carg && carg->tls && !carg->tls_handshake_done)
+		return "jmx TLS handshake failed";
+	return "jmx connection closed";
+}
+
+static void tcp_client_after_handler(context_arg *carg, uv_stream_t *stream)
+{
+	if (tcp_client_is_jmx(carg) && jmx_client_hold(carg)) {
+		carg->parsed = 0;
+		if (carg->tt_timer && carg->timeout) {
+			uv_timer_stop(carg->tt_timer);
+			uv_timer_start(carg->tt_timer, tcp_timeout_timer, carg->timeout, 0);
+		}
+		return;
+	}
+	tcp_client_begin_shutdown(carg, stream);
+}
 void tcp_client_repeat_period(uv_timer_t *timer);
 void unix_client_repeat_period(uv_timer_t *timer);
 
@@ -191,6 +317,9 @@ void tcp_client_closed(uv_handle_t *handle)
 	}
 	carg->lock = 0;
 	string_null(carg->full_body);
+
+	if (tcp_client_is_jmx(carg))
+		jmx_client_closed(carg);
 
 	if (carg->write_buffer.base)
 	{
@@ -304,7 +433,8 @@ void tcp_client_read_data(uv_stream_t* stream, ssize_t nread, char *base)
 				int skip_http1 = carg->parser_name
 					&& (!strcmp(carg->parser_name, "otlp_grpc_response_catch")
 						|| !strcmp(carg->parser_name, "grpc_health_probe")
-						|| !strcmp(carg->parser_name, "ldap"));
+						|| !strcmp(carg->parser_name, "ldap")
+						|| !strcmp(carg->parser_name, "jmx"));
 				http_reply_data* hr_data = skip_http1 ? NULL : http_reply_parser(base, nread);
 				if (hr_data)
 				{
@@ -367,7 +497,7 @@ void tcp_client_read_data(uv_stream_t* stream, ssize_t nread, char *base)
 			if (rc)
 			{
 				alligator_multiparser(carg->full_body->s, carg->full_body->l, carg->parser_handler, NULL, carg);
-				tcp_client_begin_shutdown(carg, (uv_stream_t *)&carg->client);
+				tcp_client_after_handler(carg, (uv_stream_t *)&carg->client);
 			}
 		}
 	}
@@ -381,6 +511,12 @@ void tcp_client_read_data(uv_stream_t* stream, ssize_t nread, char *base)
 		{
 			if (carg->http_stream_close_cb)
 				carg->http_stream_close_cb(carg);
+			tcp_client_begin_shutdown(carg, (uv_stream_t *)&carg->client);
+			return;
+		}
+
+		if (tcp_client_is_jmx(carg) && carg->data_lock) {
+			jmx_client_abort(carg, jmx_close_reason(carg));
 			tcp_client_begin_shutdown(carg, (uv_stream_t *)&carg->client);
 			return;
 		}
@@ -507,6 +643,8 @@ int do_client_tls_handshake(context_arg *carg) {
 					probe_metric_success(carg, 0);
 				if (probe_grpc_is(carg))
 					probe_grpc_fail_unavailable(carg);
+				if (tcp_client_is_jmx(carg) && carg->data_lock)
+					jmx_client_abort(carg, "jmx TLS handshake failed");
 
 				return -1;
 			}
@@ -651,7 +789,10 @@ void tls_connected(uv_connect_t* req, int status)
 			probe_metric_success(carg, 0);
 		if (probe_grpc_is(carg))
 			probe_grpc_fail_unavailable(carg);
-		tcp_client_notify_handler_empty(carg);
+		if (tcp_client_is_jmx(carg))
+			jmx_client_connect_failed(carg);
+		else
+			tcp_client_notify_handler_empty(carg);
 		tcp_client_close((uv_handle_t *)&carg->client);
 		return;
 	}
@@ -683,7 +824,10 @@ void tcp_connected(uv_connect_t* req, int status)
 			probe_metric_success(carg, 0);
 		if (probe_grpc_is(carg))
 			probe_grpc_fail_unavailable(carg);
-		tcp_client_notify_handler_empty(carg);
+		if (tcp_client_is_jmx(carg))
+			jmx_client_connect_failed(carg);
+		else
+			tcp_client_notify_handler_empty(carg);
 		tcp_client_close((uv_handle_t *)&carg->client);
 		return;
 	}
@@ -729,7 +873,9 @@ void tcp_timeout_timer(uv_timer_t *timer)
 		carglog(carg, L_WARN, "tcp client: timeout key=%s host=%s port=%s tls=%d timeout_ms=%"u64"\n", carg->key, carg->host, carg->port, carg->tls, carg->timeout);
 	(carg->timeout_counter)++;
 
-	if (!carg->parsed) {
+	if (tcp_client_is_jmx(carg) && carg->data_lock) {
+		jmx_client_abort(carg, "jmx timeout");
+	} else if (!carg->parsed) {
 		if (probe_qr_active(carg)) {
 			carg->probe_regex_fail = 1;
 			probe_metric_success(carg, 0);
@@ -762,6 +908,8 @@ void tcp_client_connect(void *arg)
 	if (carg->lock)
 		return;
 	if (cluster_come_later(carg))
+		return;
+	if (tcp_client_is_jmx(carg) && !jmx_client_prepare_connect(carg))
 		return;
 	/* Oneshot already kicked getaddrinfo; wait for success/fail callback. */
 	if (carg->context_ttl && carg->dns_awaiting)
@@ -846,6 +994,8 @@ void tcp_client_connect(void *arg)
 				carg->lock = 0;
 				if (probe_grpc_is(carg))
 					probe_grpc_fail_unavailable(carg);
+				if (tcp_client_is_jmx(carg))
+					jmx_client_abort(carg, "jmx tls init failed");
 				return;
 			}
 		}

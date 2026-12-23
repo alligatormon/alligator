@@ -8,6 +8,45 @@
 #include "common/units.h"
 #include "main.h"
 #include "bpf/bpf.h"
+#include <jansson.h>
+
+static int jmx_plain_list_key(const char *key)
+{
+	return key && (!strcmp(key, "jmx_include_object_name") || !strcmp(key, "jmx_exclude_object_name") ||
+		!strcmp(key, "jmx_include_attribute") || !strcmp(key, "jmx_exclude_attribute"));
+}
+
+/* ObjectName patterns, passwords, and rule JSON contain ':'. Keep the value intact. */
+static int jmx_plain_colon_value(const char *handler, const char *key)
+{
+	if (!handler || strcmp(handler, "jmx") || !key)
+		return 0;
+	if (!strcmp(key, "username") || !strcmp(key, "password"))
+		return 1;
+	return !strncmp(key, "jmx_", 4);
+}
+
+static void jmx_plain_list_add(json_t *obj, const char *key, const char *val)
+{
+	json_t *cur;
+
+	if (!obj || !key || !val)
+		return;
+	cur = json_object_get(obj, key);
+	if (!cur) {
+		json_object_set_new(obj, key, json_string(val));
+		return;
+	}
+	if (json_is_string(cur)) {
+		json_t *arr = json_array();
+		json_array_append(arr, cur);
+		json_array_append_new(arr, json_string(val));
+		json_object_set_new(obj, key, arr);
+		return;
+	}
+	if (json_is_array(cur))
+		json_array_append_new(cur, json_string(val));
+}
 
 typedef struct config_parser_stat {
 	uint8_t quotas1; // '
@@ -335,14 +374,23 @@ string *plain_get_quotas_word(char *str, uint64_t len, config_parser_stat *wstat
 	return ret;
 }
 
+void config_parser_stat_free(config_parser_stat *wstokens, uint64_t token_count);
+
 config_parser_stat* string_tokenizer(string *context, uint64_t *token_count)
 {
-	if (!context)
+	uint64_t cap;
+	config_parser_stat *retws;
+
+	if (!context || !token_count)
 		return NULL;
 
 	char *tmp = context->s;
 	//config_parser_stat wstat = { 0 };
-	config_parser_stat *retws = calloc(1, *token_count * sizeof(config_parser_stat));
+	/* Quotes split a token that plain_count_get counted as one word. */
+	cap = *token_count ? *token_count : 1;
+	retws = calloc(1, cap * sizeof(config_parser_stat));
+	if (!retws)
+		return NULL;
 
 	uint64_t i;
 	for (i = 0; (tmp - context->s) < context->l; i++)
@@ -351,6 +399,21 @@ config_parser_stat* string_tokenizer(string *context, uint64_t *token_count)
 		if (!start)
 			break;
 		tmp = start;
+
+		if (i >= cap)
+		{
+			uint64_t ncap = cap * 2;
+			config_parser_stat *grown = realloc(retws, ncap * sizeof(*grown));
+			if (!grown)
+			{
+				config_parser_stat_free(retws, i);
+				*token_count = 0;
+				return NULL;
+			}
+			memset(grown + cap, 0, (ncap - cap) * sizeof(*grown));
+			retws = grown;
+			cap = ncap;
+		}
 
 		if (i)
 			memcpy(&retws[i], &retws[i-1], sizeof(config_parser_stat));
@@ -3255,13 +3318,24 @@ char *build_json_from_tokens(config_parser_stat *wstokens, uint64_t token_count)
 							{
 								glog(L_TRACE, "aggregate option token='%s'\n", opt_tok);
 								char arg_name[255];
+								char *opt_val = opt_tok + sep + 1;
+								int quoted_next = 0;
 								size_t key_n = sep < sizeof(arg_name) - 1 ? (size_t)sep : sizeof(arg_name) - 1;
 
 								memcpy(arg_name, opt_tok, key_n);
 								arg_name[key_n] = '\0';
 								glog(L_TRACE, "aggregate option key='%s'\n", arg_name);
 
-								uint64_t semisep = strcspn(opt_tok+sep+1, ":") + sep;
+								/* The tokenizer stops at a quote, so key='value' is two tokens. */
+								if (operator_name && !strcmp(operator_name, "jmx") && opt_val[0] == '\0' &&
+								    i + 1 < token_count && wstokens[i + 1].token && wstokens[i + 1].token->s &&
+								    (wstokens[i + 1].quotas1 || wstokens[i + 1].quotas2))
+								{
+									opt_val = wstokens[i + 1].token->s;
+									quoted_next = 1;
+								}
+
+								uint64_t semisep = strcspn(opt_val, ":") + sep;
 								if (!strcmp(arg_name, "instance") || !strcmp(arg_name, "bind_address") ||
 								    !strcmp(arg_name, "start_pattern") || !strcmp(arg_name, "condition_pattern") ||
 								    !strcmp(arg_name, "match") || !strcmp(arg_name, "glob") ||
@@ -3271,9 +3345,11 @@ char *build_json_from_tokens(config_parser_stat *wstokens, uint64_t token_count)
 									semisep = toklen;
 								if (!strcmp(arg_name, "metricstransform") || !strcmp(arg_name, "metric_filter"))
 									semisep = toklen;
+								if (jmx_plain_colon_value(operator_name, arg_name) || quoted_next)
+									semisep = toklen;
 
 								json_t *arg_value = NULL;
-								if (!strcmp(arg_name, "metricstransform") && opt_tok[sep + 1] == '\0' && i + 1 < token_count)
+								if (!strcmp(arg_name, "metricstransform") && opt_val[0] == '\0' && i + 1 < token_count)
 								{
 									arg_value = plain_parse_metricstransform_object(wstokens[i + 1].token->s);
 									if (!arg_value)
@@ -3282,7 +3358,7 @@ char *build_json_from_tokens(config_parser_stat *wstokens, uint64_t token_count)
 										json_array_object_insert(operator_json, arg_name, arg_value);
 									i++;
 								}
-								else if (!strcmp(arg_name, "metric_filter") && opt_tok[sep + 1] == '\0' && i + 1 < token_count)
+								else if (!strcmp(arg_name, "metric_filter") && opt_val[0] == '\0' && i + 1 < token_count)
 								{
 									arg_value = plain_parse_metric_filter_object(wstokens[i + 1].token->s);
 									if (arg_value)
@@ -3324,31 +3400,46 @@ char *build_json_from_tokens(config_parser_stat *wstokens, uint64_t token_count)
 								}
 								else if (!strcmp(arg_name, "log_channel_raw") || !strcmp(arg_name, "log_channel_out"))
 								{
-									plain_log_channel_list_add(operator_json, arg_name, opt_tok+sep+1);
+									plain_log_channel_list_add(operator_json, arg_name, opt_val);
+								}
+								else if (jmx_plain_list_key(arg_name))
+								{
+									jmx_plain_list_add(operator_json, arg_name, opt_val);
+								}
+								else if ((!strcmp(arg_name, "jmx_rules") ||
+									  !strcmp(arg_name, "jmx_include_object_attributes") ||
+									  !strcmp(arg_name, "jmx_exclude_object_attributes")) &&
+									 (opt_val[0] == '[' || opt_val[0] == '{'))
+								{
+									json_error_t jmx_jerr;
+									arg_value = json_loads(opt_val, 0, &jmx_jerr);
+									if (!arg_value)
+										arg_value = json_string(opt_val);
+									json_array_object_insert(operator_json, arg_name, arg_value);
 								}
 								else
 								{
-									if (sisdigit(opt_tok+sep+1))
+									if (sisdigit(opt_val))
 									{
-										int64_t num = strtoll(opt_tok+sep+1, NULL, 10);
+										int64_t num = strtoll(opt_val, NULL, 10);
 										arg_value = json_integer(num);
 									}
 									else
 									{
 										if (!strcmp(arg_name, "metricstransform"))
 										{
-											arg_value = plain_parse_metricstransform_object(opt_tok+sep+1);
+											arg_value = plain_parse_metricstransform_object(opt_val);
 											if (!arg_value)
-												arg_value = plain_json_or_string(opt_tok+sep+1);
+												arg_value = plain_json_or_string(opt_val);
 										}
 										else if (!strcmp(arg_name, "metric_filter"))
 										{
-											arg_value = plain_parse_metric_filter_object(opt_tok+sep+1);
+											arg_value = plain_parse_metric_filter_object(opt_val);
 											if (!arg_value)
-												arg_value = plain_json_or_string(opt_tok+sep+1);
+												arg_value = plain_json_or_string(opt_val);
 										}
 										else
-											arg_value = json_string(opt_tok+sep+1);
+											arg_value = json_string(opt_val);
 									}
 
 									if (!strcmp(arg_name, "pquery")) {
@@ -3363,6 +3454,8 @@ char *build_json_from_tokens(config_parser_stat *wstokens, uint64_t token_count)
 									else
 										json_array_object_insert(operator_json, arg_name, arg_value);
 								}
+								if (quoted_next)
+									i++;
 							}
 							if (wstokens[i].semicolon)
 							{
@@ -3770,7 +3863,14 @@ char* config_plain_to_json(string *context)
 
 	uint64_t token_count = plain_count_get(clean_context);
 	config_parser_stat *wstokens = string_tokenizer(clean_context, &token_count);
-	char *ret = build_json_from_tokens(wstokens, token_count);
+	char *ret;
+
+	if (!wstokens)
+	{
+		string_free(clean_context);
+		return strdup("{}");
+	}
+	ret = build_json_from_tokens(wstokens, token_count);
 	config_parser_stat_free(wstokens, token_count);
 	string_free(clean_context);
 	return ret;

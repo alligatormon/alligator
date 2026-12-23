@@ -2236,6 +2236,27 @@ void test_url_parse_more_edges()
     assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "app-logs?group.id=alligator-grok", hi->query);
     url_free(hi);
 
+    char jmx_u1[] = "jmx://127.0.0.1:19191/jmxrmi";
+    hi = parse_url(jmx_u1, strlen(jmx_u1));
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, hi);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, APROTO_JMX, hi->proto);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, APROTO_TCP, hi->transport);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, hi->tls);
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "127.0.0.1", hi->host);
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "19191", hi->port);
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "jmxrmi", hi->query);
+    url_free(hi);
+
+    char jmx_u2[] = "service:jmx:rmi:///jndi/rmi://127.0.0.1:12345/jmxrmi";
+    hi = parse_url(jmx_u2, strlen(jmx_u2));
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, hi);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, APROTO_JMX, hi->proto);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, APROTO_TCP, hi->transport);
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "127.0.0.1", hi->host);
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "12345", hi->port);
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "jmxrmi", hi->query);
+    url_free(hi);
+
     char icmp6[] = "icmp://[2001:db8::1]";
     hi = parse_url(icmp6, strlen(icmp6));
     assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, hi);
@@ -6011,6 +6032,8 @@ void test_url_scheme_allow_default_and_api(void)
 
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, url_scheme_allowed("http://127.0.0.1/metrics"));
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, url_scheme_allowed("https://example/x"));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, url_scheme_allowed("jmx://127.0.0.1:19191/jmxrmi"));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, url_scheme_allowed("service:jmx:rmi:///jndi/rmi://127.0.0.1:12345/jmxrmi"));
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, url_scheme_allowed("exec:///bin/true"));
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, url_scheme_allowed("EXEC://id"));
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, url_scheme_allowed("file:///etc/passwd"));
@@ -6914,6 +6937,83 @@ void test_config_plain_aggregate_url_with_equals()
     assert_equal_string(__FILE__, __FUNCTION__, __LINE__,
         "kafka://127.0.0.1:9094?security.protocol=SSL",
         json_string_value(json_object_get(agg, "url")));
+    json_decref(root);
+}
+
+void test_config_plain_jmx_colon_and_rules(void)
+{
+    const char *conf =
+        "aggregate {\n"
+        "  jmx jmx://127.0.0.1:19191/jmxrmi username=monitorRole password='sec:ret' "
+        "jmx_include_object_name='java.lang:type=Memory' jmx_exclude_attribute=Verbose "
+        "jmx_include_object_attributes='{\"java.lang:type=Memory\":[\"HeapMemoryUsage\"]}' "
+        "jmx_rules='[{\"pattern\":\"java.lang<type=Memory><used>HeapMemoryUsage: (.*)\",\"name\":\"jvm_memory_heap\"}]' "
+        "jmx_exporter_names=on jmx_lowercase_output_name=on;\n"
+        "}\n";
+    string *s = string_new();
+    char *json_s;
+    json_error_t error;
+    json_t *root;
+    json_t *agg;
+    json_t *rules;
+
+    string_cat(s, (char *)conf, strlen(conf));
+    json_s = config_plain_to_json(s);
+    string_free(s);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, json_s);
+    root = json_loads(json_s, 0, &error);
+    free(json_s);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, root);
+    agg = json_array_get(json_object_get(root, "aggregate"), 0);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, agg);
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "monitorRole",
+        json_string_value(json_object_get(agg, "username")));
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "sec:ret",
+        json_string_value(json_object_get(agg, "password")));
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "java.lang:type=Memory",
+        json_string_value(json_object_get(agg, "jmx_include_object_name")));
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "Verbose",
+        json_string_value(json_object_get(agg, "jmx_exclude_attribute")));
+    rules = json_object_get(agg, "jmx_rules");
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, rules);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, json_is_array(rules));
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "jvm_memory_heap",
+        json_string_value(json_object_get(json_array_get(rules, 0), "name")));
+    {
+        json_t *amap = json_object_get(agg, "jmx_include_object_attributes");
+        json_t *attrs;
+        assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, amap);
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, json_is_object(amap));
+        attrs = json_object_get(amap, "java.lang:type=Memory");
+        assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, attrs);
+        assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "HeapMemoryUsage",
+            json_string_value(json_array_get(attrs, 0)));
+    }
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "on",
+        json_string_value(json_object_get(agg, "jmx_exporter_names")));
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "on",
+        json_string_value(json_object_get(agg, "jmx_lowercase_output_name")));
+    json_decref(root);
+
+    conf =
+        "aggregate {\n"
+        "  jmx jmx://127.0.0.1:19191/jmxrmi password=sec:ret "
+        "jmx_include_object_name=java.lang:type=Memory;\n"
+        "}\n";
+    s = string_new();
+    string_cat(s, (char *)conf, strlen(conf));
+    json_s = config_plain_to_json(s);
+    string_free(s);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, json_s);
+    root = json_loads(json_s, 0, &error);
+    free(json_s);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, root);
+    agg = json_array_get(json_object_get(root, "aggregate"), 0);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, agg);
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "sec:ret",
+        json_string_value(json_object_get(agg, "password")));
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "java.lang:type=Memory",
+        json_string_value(json_object_get(agg, "jmx_include_object_name")));
     json_decref(root);
 }
 

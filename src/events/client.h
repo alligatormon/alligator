@@ -26,3 +26,4 @@ int docker_endpoint_note_timeout(context_arg *carg);
 void tcp_client_handler();
 void tcp_client_start_app(context_arg *carg);
 void tcp_client_fail_session(context_arg *carg);
+int tcp_client_write(context_arg *carg, const void *data, size_t len);

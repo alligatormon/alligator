@@ -92,7 +92,7 @@
 Директива **заменяет** встроенный список. Чтобы оставить умолчания и добавить схему, перечислите все имена по умолчанию и допишите новое.
 
 ```
-url_scheme_allow http https tcp tls udp dtls icmp kmsg fastcgi postgresql mysql cassandra zookeeper resolver ws wss kafka grpc;
+url_scheme_allow http https tcp tls udp dtls icmp kmsg fastcgi postgresql mysql cassandra zookeeper resolver ws wss kafka grpc jmx;
 ```
 
 ```json
@@ -109,7 +109,7 @@ url_scheme_allow http https tcp tls udp dtls icmp kmsg fastcgi postgresql mysql 
 | `tcp` `tls` `udp` `dtls` `icmp` | `file` |
 | `kmsg` `fastcgi` | `unix` |
 | `postgresql` `mysql` `cassandra` `zookeeper` | `unixgram` |
-| `resolver` `ws` `wss` `kafka` `grpc` | |
+| `resolver` `ws` `wss` `kafka` `grpc` `jmx` | |
 
 `grpcs` — отдельная схема, не `grpc`, и остаётся выключенной, пока её не перечислят.
 
@@ -171,7 +171,7 @@ URL сокета cadvisor по умолчанию — `http://unix:/var/run/dock
 Укажите `unix` в локальном файле вместе со всеми схемами, которые должны остаться разрешены:
 
 ```
-url_scheme_allow http https tcp tls udp dtls icmp kmsg fastcgi postgresql mysql cassandra zookeeper resolver ws wss kafka grpc unix;
+url_scheme_allow http https tcp tls udp dtls icmp kmsg fastcgi postgresql mysql cassandra zookeeper resolver ws wss kafka grpc jmx unix;
 ```
 
 После этого удалённый документ может задать:

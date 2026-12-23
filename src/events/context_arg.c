@@ -19,6 +19,7 @@
 #include "common/authorize.h"
 #include "common/http_limit.h"
 #include "common/http2_server.h"
+#include "parsers/jmx_conf.h"
 #include "external/amtail/variables.h"
 #include "vrl/type.h"
 extern aconf *ac;
@@ -152,6 +153,11 @@ context_arg *carg_copy(context_arg *src)
 
 	if (src->url)
 		carg->url = strdup(src->url);
+
+	carg->jmx_cfg = jmx_cfg_clone(src->jmx_cfg);
+	carg->jmx_cfg_bad = src->jmx_cfg_bad;
+	if (src->jmx_cfg && !carg->jmx_cfg)
+		carg->jmx_cfg_bad = 1;
 
 	if (src->query_url)
 		carg->query_url = strdup(src->query_url);
@@ -681,6 +687,11 @@ void carg_free(context_arg *carg)
 		carg->env = NULL;
 	}
 
+	if (carg->jmx_cfg) {
+		jmx_cfg_free(carg->jmx_cfg);
+		carg->jmx_cfg = NULL;
+	}
+
 	if (carg->metricstransform)
 	{
 		json_decref(carg->metricstransform);
@@ -1019,6 +1030,17 @@ context_arg* context_arg_json_fill(json_t *root, host_aggregator_info *hi, void 
 		carg->query_url = strdup("");
 	carg->parser_handler = handler;
 	carg->parser_name = parser_name;
+	carg->jmx_cfg = NULL;
+	carg->jmx_cfg_bad = 0;
+	if (parser_name && !strcmp(parser_name, "jmx")) {
+		char jmx_err[160];
+		jmx_err[0] = 0;
+		carg->jmx_cfg = jmx_cfg_from_json(root, jmx_err, sizeof(jmx_err));
+		if (!carg->jmx_cfg) {
+			carg->jmx_cfg_bad = 1;
+			carglog(carg, L_ERROR, "jmx config: %s\n", jmx_err[0] ? jmx_err : "invalid jmx configuration");
+		}
+	}
 	//*(carg->buffer) = uv_buf_init(carg->mesg, carg->mesg_len);
 	carg->buflen = 1;
 	carg->expect_function = expect_function;

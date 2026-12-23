@@ -20,6 +20,9 @@
 #include <math.h>
 #include "parsers/mongodb_wire_bson.h"
 #include "parsers/kafka.h"
+#include "parsers/jmx.h"
+#include "parsers/jmx_conf.h"
+#include "parsers/jmx_rmi.h"
 #include "parsers/postgresql.h"
 #include "parsers/otlp_traces.h"
 #include <uv.h>
@@ -5703,6 +5706,423 @@ void api_test_parser_kafka_query_and_filters()
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, kafka_name_allowed("__consumer_offsets", "^app", "^$"));
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, kafka_name_allowed("internal", ".*", "^internal$"));
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, kafka_name_allowed(NULL, ".*", "^$"));
+}
+
+static void jmx_assert_hex(const char *file, const char *func, int line, const uint8_t *buf, size_t n, const char *hex)
+{
+    size_t i;
+    char got[512];
+    size_t hexlen = strlen(hex);
+
+    assert_equal_int(file, func, line, (int)(hexlen / 2), (int)n);
+    if (n * 2 >= sizeof(got))
+        return;
+    for (i = 0; i < n; i++)
+        snprintf(got + i * 2, 3, "%02x", buf[i]);
+    assert_equal_string(file, func, line, (char *)hex, got);
+}
+
+void api_test_parser_jmx_url_and_serialization(void)
+{
+    char host[64], name[64], object[64], err[128];
+    int port = 0;
+    uint8_t *buf = NULL;
+    size_t n = 0;
+
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+        jmx_parse_url("jmx://127.0.0.1:19191/jmxrmi?object=java.lang:*", host, sizeof(host), &port,
+            name, sizeof(name), object, sizeof(object), err, sizeof(err)));
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "127.0.0.1", host);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 19191, port);
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "jmxrmi", name);
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "java.lang:*", object);
+
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+        jmx_parse_url("service:jmx:rmi:///jndi/rmi://127.0.0.1:12345/jmxrmi", host, sizeof(host), &port,
+            name, sizeof(name), object, sizeof(object), err, sizeof(err)));
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "127.0.0.1", host);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 12345, port);
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "jmxrmi", name);
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "*", object);
+
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+        jmx_parse_url("jmx://[::1]:1099", host, sizeof(host), &port,
+            name, sizeof(name), object, sizeof(object), err, sizeof(err)));
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "::1", host);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1099, port);
+
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+        jmx_parse_url("tls://127.0.0.1:1099/jmxrmi?object=java.lang:*", host, sizeof(host), &port,
+            name, sizeof(name), object, sizeof(object), err, sizeof(err)));
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "127.0.0.1", host);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1099, port);
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "jmxrmi", name);
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "java.lang:*", object);
+
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+        jmx_parse_url("service:jmx:iiop:///jndi/iiop://127.0.0.1:12345/jmxrmi", host, sizeof(host), &port,
+            name, sizeof(name), object, sizeof(object), err, sizeof(err)));
+
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, jmx_ser_write_object_name(&buf, &n, "java.lang:type=Memory"));
+    jmx_assert_hex(__FILE__, __FUNCTION__, __LINE__, buf, n,
+        "aced00057372001b6a617661782e6d616e6167656d656e742e4f626a6563744e616d650f03a71beb6d15cf0300007078707400156a6176612e6c616e673a747970653d4d656d6f727978");
+    free(buf);
+    buf = NULL;
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, jmx_ser_write_marshalled_null(&buf, &n));
+    jmx_assert_hex(__FILE__, __FUNCTION__, __LINE__, buf, n,
+        "aced0005737200196a6176612e726d692e4d61727368616c6c65644f626a6563747cbd1e97ed63fc3e020003490004686173685b00086c6f6342797465737400025b425b00086f626a427974657371007e00017078700000000d7070");
+    free(buf);
+}
+
+static uint8_t *jmx_read_fixture(const char *name, size_t *n)
+{
+    const char *dirs[] = {
+        "src/tests/jmx/fixtures",
+        "../src/tests/jmx/fixtures",
+        "../../src/tests/jmx/fixtures",
+        NULL
+    };
+    int i;
+
+    for (i = 0; dirs[i]; i++) {
+        char path[512];
+        FILE *f;
+        long sz;
+        uint8_t *buf;
+
+        snprintf(path, sizeof(path), "%s/%s", dirs[i], name);
+        f = fopen(path, "rb");
+        if (!f)
+            continue;
+        if (fseek(f, 0, SEEK_END) != 0) {
+            fclose(f);
+            continue;
+        }
+        sz = ftell(f);
+        if (sz <= 0 || fseek(f, 0, SEEK_SET) != 0) {
+            fclose(f);
+            continue;
+        }
+        buf = malloc((size_t)sz);
+        if (!buf || fread(buf, 1, (size_t)sz, f) != (size_t)sz) {
+            free(buf);
+            fclose(f);
+            return NULL;
+        }
+        fclose(f);
+        *n = (size_t)sz;
+        return buf;
+    }
+    return NULL;
+}
+
+typedef struct {
+    char items[16][128];
+    int64_t vals[16];
+    int n;
+} jmx_flat_acc;
+
+static void jmx_flat_cb(void *arg, const char *object, const char *attribute, const char *item,
+    int is_int, int64_t ival, double dval, const char *text,
+    const jmx_sample_label *extra, int nextra)
+{
+    jmx_flat_acc *acc = arg;
+    (void)object;
+    (void)attribute;
+    (void)dval;
+    (void)text;
+    (void)extra;
+    (void)nextra;
+    if (!acc || acc->n >= 16 || is_int < 0)
+        return;
+    snprintf(acc->items[acc->n], sizeof(acc->items[acc->n]), "%s", item ? item : "");
+    acc->vals[acc->n] = ival;
+    acc->n++;
+}
+
+static int jmx_flat_has(jmx_flat_acc *acc, const char *item, int64_t val)
+{
+    int i;
+    for (i = 0; i < acc->n; i++) {
+        if (!strcmp(acc->items[i], item) && acc->vals[i] == val)
+            return 1;
+    }
+    return 0;
+}
+
+void api_test_parser_jmx_secure_and_values(void)
+{
+    json_t *root;
+    json_error_t jerr;
+    jmx_target_cfg *cfg;
+    char err[160];
+    uint8_t *buf;
+    size_t n = 0;
+    char host[128];
+    int port = 0;
+    int ssl = 0;
+    jmx_flat_acc acc;
+    uint8_t *ser = NULL;
+    size_t ser_n = 0;
+
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+        jmx_object_pattern_match("java.lang:type=Memory", "java.lang:type=Memory"));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+        jmx_object_pattern_match("java.lang:type=Memory,*", "java.lang:type=Memory,name=x"));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+        jmx_object_pattern_match("java.lang:type=Memory", "java.lang:type=Threading"));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+        jmx_glob_match("java.lang:*", "java.lang:type=Memory"));
+
+    root = json_loads("{\"username\":\"monitor\",\"password\":\"secret\","
+        "\"jmx_connector_tls\":\"on\",\"jmx_registry_tls\":\"off\","
+        "\"jmx_include_object_name\":[\"java.lang:type=Memory\"],"
+        "\"jmx_exclude_object_name\":\"java.lang:type=Threading\","
+        "\"jmx_include_attribute\":[\"HeapMemoryUsage\",\"Verbose\"],"
+        "\"jmx_exclude_attribute\":\"Verbose\","
+        "\"jmx_rules\":[{\"pattern\":\"java.lang<type=Memory>HeapMemoryUsage: (.*)\","
+        "\"name\":\"jvm_memory_heap\",\"valueFactor\":1,\"type\":\"gauge\","
+        "\"help\":\"heap\",\"labels\":{\"area\":\"heap\"}}]}", 0, &jerr);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, root);
+    cfg = jmx_cfg_from_json(root, err, sizeof(err));
+    json_decref(root);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, cfg);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, jmx_cfg_auth_enabled(cfg));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, JMX_TLS_ON, cfg->connector_tls);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, JMX_TLS_OFF, cfg->registry_tls);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+        jmx_object_allowed(cfg, "java.lang:*", "java.lang:type=Memory"));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+        jmx_object_allowed(cfg, "*", "java.lang:type=Threading"));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+        jmx_object_allowed(cfg, "java.util:*", "java.lang:type=Memory"));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+        jmx_attr_allowed(cfg, "java.lang:type=Memory", "HeapMemoryUsage"));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+        jmx_attr_allowed(cfg, "java.lang:type=Memory", "Verbose"));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+        jmx_attr_allowed(cfg, "java.lang:type=Memory", "ObjectPendingFinalizationCount"));
+    {
+        int use_default = 0;
+        char caps[10][256];
+        int ncaps = 0;
+        char expanded[64];
+        const jmx_rule *rule = jmx_rule_match_caps(cfg, "java.lang<type=Memory>HeapMemoryUsage: 12",
+            &use_default, caps, 10, &ncaps);
+        assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, (void *)rule);
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, use_default);
+        jmx_rule_expand(rule->name, caps, ncaps, expanded, sizeof(expanded));
+        assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "jvm_memory_heap", expanded);
+        rule = jmx_rule_match(cfg, "java.lang<type=Threading>Count: 1", &use_default);
+        assert_ptr_null(__FILE__, __FUNCTION__, __LINE__, rule);
+    }
+    jmx_cfg_free(cfg);
+
+    root = json_loads("{\"jmx_rules\":[{\"name\":\"x\"}]}", 0, &jerr);
+    cfg = jmx_cfg_from_json(root, err, sizeof(err));
+    json_decref(root);
+    assert_ptr_null(__FILE__, __FUNCTION__, __LINE__, cfg);
+
+    root = json_loads("{\"jmx_exporter_names\":\"on\",\"jmx_lowercase_output_name\":true}", 0, &jerr);
+    cfg = jmx_cfg_from_json(root, err, sizeof(err));
+    json_decref(root);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, cfg);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, cfg->exporter_names);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, cfg->lowercase_output_name);
+    jmx_cfg_free(cfg);
+    root = json_loads("{\"jmx_exporter_names\":\"maybe\"}", 0, &jerr);
+    cfg = jmx_cfg_from_json(root, err, sizeof(err));
+    json_decref(root);
+    assert_ptr_null(__FILE__, __FUNCTION__, __LINE__, cfg);
+    {
+        char name[512];
+        char labels[JMX_EXPORTER_LABELS][2][256];
+        int nlabels = 0;
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+            jmx_exporter_format("java.lang:type=Memory", "HeapMemoryUsage", "used", 1,
+                name, sizeof(name), labels, &nlabels));
+        assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "java_lang_memory_heapmemoryusage_used", name);
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, nlabels);
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+            jmx_exporter_format("java.lang:name=CodeCacheManager,type=MemoryManager", "Valid", NULL, 1,
+                name, sizeof(name), labels, &nlabels));
+        assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "java_lang_codecachemanager_valid", name);
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, nlabels);
+        assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "type", labels[0][0]);
+        assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "MemoryManager", labels[0][1]);
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+            jmx_exporter_format("kafka.cluster:type=Partition,name=AtMinIsr,topic=my-topic,partition=0",
+                "Value", NULL, 1, name, sizeof(name), labels, &nlabels));
+        assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "kafka_cluster_partition_value", name);
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 3, nlabels);
+        assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "AtMinIsr", labels[0][1]);
+        assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "my-topic", labels[1][1]);
+        assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "0", labels[2][1]);
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+            jmx_exporter_format("java.lang:name=CodeHeap 'non-nmethods',type=MemoryPool",
+                "Usage", "used", 1, name, sizeof(name), labels, &nlabels));
+        assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "java_lang_codeheap_non_nmethods_usage_used", name);
+        assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "MemoryPool", labels[0][1]);
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+            jmx_exporter_format("d:type=T,name=\"a,b\"", "Value", NULL, 0,
+                name, sizeof(name), labels, &nlabels));
+        assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "d_T_Value", name);
+        assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "a,b", labels[0][1]);
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+            jmx_exporter_format("java.lang:type=Runtime", "Uptime", NULL, 0,
+                name, sizeof(name), labels, &nlabels));
+        assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "java_lang_Runtime_Uptime", name);
+    }
+
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+        jmx_ser_write_string_array(&ser, &ser_n, "monitor", "secret"));
+    buf = jmx_read_fixture("auth-array.ser", &n);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, buf);
+    /* ObjectOutputStream fixture, plus the RMI codebase null before classAnnotation end. */
+    {
+        size_t cut = 0;
+        size_t i;
+        for (i = 0; i + 1 < n; i++) {
+            if (buf[i] == 0x78 && buf[i + 1] == 0x70) {
+                cut = i;
+                break;
+            }
+        }
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, cut > 0);
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, (int)n + 1, (int)ser_n);
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, memcmp(buf, ser, cut));
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0x70, ser[cut]);
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, memcmp(buf + cut, ser + cut + 1, n - cut));
+    }
+    free(buf);
+    free(ser);
+
+    buf = jmx_read_fixture("stub-clear.ser", &n);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, buf);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+        jmx_test_stub_stream(buf, n, host, sizeof(host), &port, &ssl, err, sizeof(err)));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, ssl);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, port > 0);
+    free(buf);
+
+    buf = jmx_read_fixture("stub-ssl.ser", &n);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, buf);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+        jmx_test_stub_stream(buf, n, host, sizeof(host), &port, &ssl, err, sizeof(err)));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, ssl);
+    free(buf);
+
+    buf = jmx_read_fixture("stub-java8.ser", &n);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, buf);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+        jmx_test_stub_stream(buf, n, host, sizeof(host), &port, &ssl, err, sizeof(err)));
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "127.0.0.1", host);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, ssl);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, port > 0);
+    free(buf);
+
+    buf = jmx_read_fixture("stub-bad-factory.ser", &n);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, buf);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+        jmx_test_stub_stream(buf, n, host, sizeof(host), &port, &ssl, err, sizeof(err)));
+    free(buf);
+
+    buf = jmx_read_fixture("stub-truncated.ser", &n);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, buf);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+        jmx_test_stub_stream(buf, n, host, sizeof(host), &port, &ssl, err, sizeof(err)));
+    free(buf);
+
+    buf = jmx_read_fixture("ann-format0.bin", &n);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, buf);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+        jmx_stub_inspect(buf, n, host, sizeof(host), &port, &ssl, err, sizeof(err)));
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "127.0.0.1", host);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1099, port);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, ssl);
+    free(buf);
+
+    buf = jmx_read_fixture("ann-format2.bin", &n);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, buf);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+        jmx_stub_inspect(buf, n, host, sizeof(host), &port, &ssl, err, sizeof(err)));
+    free(buf);
+
+    buf = jmx_read_fixture("ann-short.bin", &n);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, buf);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+        jmx_stub_inspect(buf, n, host, sizeof(host), &port, &ssl, err, sizeof(err)));
+    free(buf);
+
+    memset(&acc, 0, sizeof(acc));
+    buf = jmx_read_fixture("heap.ser", &n);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, buf);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+        jmx_test_flatten_value(buf, n, jmx_flat_cb, &acc, err, sizeof(err)));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, jmx_flat_has(&acc, "used", acc.vals[0]) || acc.n == 4);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 4, acc.n);
+    free(buf);
+
+    memset(&acc, 0, sizeof(acc));
+    buf = jmx_read_fixture("nested.ser", &n);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, buf);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+        jmx_test_flatten_value(buf, n, jmx_flat_cb, &acc, err, sizeof(err)));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, jmx_flat_has(&acc, "inner.n", 7));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, jmx_flat_has(&acc, "flag", 1));
+    free(buf);
+
+    memset(&acc, 0, sizeof(acc));
+    buf = jmx_read_fixture("table.ser", &n);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, buf);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+        jmx_test_flatten_value(buf, n, jmx_flat_cb, &acc, err, sizeof(err)));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, jmx_flat_has(&acc, "a.used", 3));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, jmx_flat_has(&acc, "b.used", 5));
+    free(buf);
+
+    memset(&acc, 0, sizeof(acc));
+    buf = jmx_read_fixture("empty-table.ser", &n);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, buf);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+        jmx_test_flatten_value(buf, n, jmx_flat_cb, &acc, err, sizeof(err)));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, acc.n);
+    free(buf);
+
+    memset(&acc, 0, sizeof(acc));
+    buf = jmx_read_fixture("date.ser", &n);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, buf);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+        jmx_test_flatten_value(buf, n, jmx_flat_cb, &acc, err, sizeof(err)));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, acc.n);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, acc.vals[0] == 1700000000123LL);
+    free(buf);
+
+    memset(&acc, 0, sizeof(acc));
+    buf = jmx_read_fixture("enum.ser", &n);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, buf);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+        jmx_test_flatten_value(buf, n, jmx_flat_cb, &acc, err, sizeof(err)));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, acc.n);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, acc.vals[0] == 1);
+    free(buf);
+
+    memset(&acc, 0, sizeof(acc));
+    buf = jmx_read_fixture("bool.ser", &n);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, buf);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+        jmx_test_flatten_value(buf, n, jmx_flat_cb, &acc, err, sizeof(err)));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, acc.n);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, (int)acc.vals[0]);
+    free(buf);
+
+    memset(&acc, 0, sizeof(acc));
+    buf = jmx_read_fixture("long.ser", &n);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, buf);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+        jmx_test_flatten_value(buf, n, jmx_flat_cb, &acc, err, sizeof(err)));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 42, (int)acc.vals[0]);
+    free(buf);
 }
 
 void api_test_kafka_aggregator_appears_in_config_get()

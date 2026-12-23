@@ -258,9 +258,19 @@ void url_dump(host_aggregator_info *hi)
 host_aggregator_info *parse_url(char *str, size_t len)
 {
 	host_aggregator_info *hi = calloc(1, sizeof(*hi));
+	char jmxbuf[1024];
 	hi->url = strdup(str);
 	hi->auth = 0;
 	char *tmp = str;
+	(void)len;
+	/* Standard JMX service URL keeps the registry address after /jndi/rmi://. */
+	if (str && !strncmp(str, "service:jmx:rmi:", 16)) {
+		const char *jndi = strstr(str, "/jndi/rmi://");
+		if (jndi) {
+			snprintf(jmxbuf, sizeof(jmxbuf), "jmx://%s", jndi + strlen("/jndi/rmi://"));
+			tmp = jmxbuf;
+		}
+	}
 	url_set_proto(hi, &tmp, "http://unix:/", 12, APROTO_HTTP, APROTO_UNIX, "unix", 0);
 	url_set_proto(hi, &tmp, "https://unix:/", 13, APROTO_HTTPS, APROTO_UNIX, "unix", 1);
 	url_set_proto(hi, &tmp, "fastcgi://unix:/", 15, APROTO_FCGI, APROTO_UNIX, "unix", 0);
@@ -291,6 +301,7 @@ host_aggregator_info *parse_url(char *str, size_t len)
 	url_set_proto(hi, &tmp, "wss://",  6, APROTO_WSS, APROTO_WSS, "wss", 1);
 	url_set_proto(hi, &tmp, "ws://",   5, APROTO_WS,  APROTO_WS,  "ws",  0);
 	url_set_proto(hi, &tmp, "kafka://", 8, APROTO_KAFKA, APROTO_KAFKA, "kafka", 0);
+	url_set_proto(hi, &tmp, "jmx://", 6, APROTO_JMX, APROTO_TCP, "tcp", 0);
 
 	url_set_default_port(hi);
 
@@ -426,6 +437,8 @@ int url_scheme_allowed(const char *url)
 	char scheme[32];
 	size_t n;
 
+	if (url && !strncmp(url, "service:jmx:rmi:", 16))
+		return url_scheme_allow_has("jmx", 3);
 	n = url_scheme_copy(url, scheme, sizeof(scheme));
 	if (!n)
 		return 0;
@@ -452,7 +465,7 @@ void url_scheme_allow_init_default(void)
 		"http", "https", "tcp", "tls", "udp", "dtls", "icmp",
 		"kmsg", "fastcgi",
 		"postgresql", "mysql", "cassandra", "zookeeper",
-		"resolver", "ws", "wss", "kafka", "grpc",
+		"resolver", "ws", "wss", "kafka", "grpc", "jmx",
 		NULL
 	};
 	size_t i;

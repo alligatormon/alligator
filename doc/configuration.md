@@ -92,7 +92,7 @@ A process-wide list of URL schemes that a **remote** configuration source may us
 The directive **replaces** the built-in list. To keep the defaults and add a scheme, repeat every default name and append the extra one.
 
 ```
-url_scheme_allow http https tcp tls udp dtls icmp kmsg fastcgi postgresql mysql cassandra zookeeper resolver ws wss kafka grpc;
+url_scheme_allow http https tcp tls udp dtls icmp kmsg fastcgi postgresql mysql cassandra zookeeper resolver ws wss kafka grpc jmx;
 ```
 
 ```json
@@ -109,7 +109,7 @@ Names are matched without regard to case (`EXEC` and `exec` are the same entry).
 | `tcp` `tls` `udp` `dtls` `icmp` | `file` |
 | `kmsg` `fastcgi` | `unix` |
 | `postgresql` `mysql` `cassandra` `zookeeper` | `unixgram` |
-| `resolver` `ws` `wss` `kafka` `grpc` | |
+| `resolver` `ws` `wss` `kafka` `grpc` `jmx` | |
 
 `grpcs` is a different scheme from `grpc` and stays off until it is listed.
 
@@ -171,7 +171,7 @@ With the default list, `http` and `https` pass. See [kubernetes-operator.md](kub
 Name `unix` in the local file, together with every scheme that should stay allowed:
 
 ```
-url_scheme_allow http https tcp tls udp dtls icmp kmsg fastcgi postgresql mysql cassandra zookeeper resolver ws wss kafka grpc unix;
+url_scheme_allow http https tcp tls udp dtls icmp kmsg fastcgi postgresql mysql cassandra zookeeper resolver ws wss kafka grpc jmx unix;
 ```
 
 A remote document can then set:

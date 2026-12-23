@@ -143,6 +143,7 @@ More information about the aggregate directive can be found in [aggregate](doc/a
 - [clickhouse](https://github.com/alligatormon/alligator/blob/master/doc/parsers/clickhouse.md)
 - [zookeeper](https://github.com/alligatormon/alligator/blob/master/doc/parsers/zookeeper.md)
 - [kafka](https://github.com/alligatormon/alligator/blob/master/doc/parsers/kafka.md)
+- [JMX](https://github.com/alligatormon/alligator/blob/master/doc/parsers/jmx.md)
 - [memcached](https://github.com/alligatormon/alligator/blob/master/doc/parsers/memcached.md)
 - [beanstalkd](https://github.com/alligatormon/alligator/blob/master/doc/parsers/beanstalkd.md)
 - [gearmand](https://github.com/alligatormon/alligator/blob/master/doc/parsers/gearmand.md)

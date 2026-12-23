@@ -6105,6 +6105,8 @@ static void run_config_query_suites(char **argv)
     api_test_bson_nesting_limit();
     api_test_ngram_token_nul();
     api_test_parser_kafka_query_and_filters();
+    api_test_parser_jmx_url_and_serialization();
+    api_test_parser_jmx_secure_and_values();
     api_test_kafka_aggregator_appears_in_config_get();
     api_test_kafka_consumer_split_query();
     api_test_parser_nsd();
@@ -6711,6 +6713,7 @@ static void run_helpers_and_events_suites(void)
     test_config_plain_grok_mtail_chromecdp_blocks();
     test_config_plain_aggregate_rich_variants();
     test_config_plain_aggregate_url_with_equals();
+    test_config_plain_jmx_colon_and_rules();
     test_config_plain_long_word_tokenizer_bounds();
     test_config_plain_probe_scheduler_variants();
     test_config_plain_log_scalars_block();

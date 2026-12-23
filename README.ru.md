@@ -143,6 +143,7 @@ aggregate {
 - [clickhouse](doc/ru/parsers/clickhouse.md)
 - [zookeeper](doc/ru/parsers/zookeeper.md)
 - [kafka](doc/ru/parsers/kafka.md)
+- [JMX](doc/ru/parsers/jmx.md)
 - [memcached](doc/ru/parsers/memcached.md)
 - [beanstalkd](doc/ru/parsers/beanstalkd.md)
 - [gearmand](doc/ru/parsers/gearmand.md)

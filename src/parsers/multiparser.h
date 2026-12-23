@@ -127,6 +127,7 @@ void memcached_parser_push();
 void mogilefs_parser_push();
 void mongodb_parser_push();
 void kafka_parser_push();
+void jmx_parser_push();
 void monit_parser_push();
 void moosefs_parser_push();
 void prometheus_metrics_parser_push();

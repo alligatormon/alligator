@@ -405,6 +405,9 @@ set(STATIC_FILES
 	parsers/cassandra.c
 	parsers/cassandra2.c
 	parsers/kafka.c
+	parsers/jmx.c
+	parsers/jmx_rmi.c
+	parsers/jmx_conf.c
 	parsers/keepalived.c
 	parsers/lang.c
 	parsers/nvidia-smi.c

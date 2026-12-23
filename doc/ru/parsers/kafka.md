@@ -4,7 +4,7 @@
 
 Парсер `kafka` ходит в **брокеры** по нативному протоколу через **librdkafka** (тот же подход, что у [kafka_exporter](https://github.com/danielqsj/kafka_exporter): metadata, offset'ы партиций, ISR/replicas, lag consumer-group).
 
-Это **не** полная замена внутренним метрикам брокера. Большую часть JVM, request, network, log и replica-manager Kafka отдаёт только по **JMX**. Их нужно снимать [Prometheus jmx_exporter](https://github.com/prometheus/jmx_exporter) как sidecar (или Java agent) и забирать exposition парсером Alligator `prometheus_metrics`.
+Это **не** полная замена внутренним метрикам брокера. Большую часть JVM, request, network, log и replica-manager Kafka отдаёт только по **JMX**. Их можно снимать парсером [`jmx`](jmx.md) либо [Prometheus jmx_exporter](https://github.com/prometheus/jmx_exporter) как sidecar (или Java agent) и забирать exposition парсером Alligator `prometheus_metrics`.
 
 Чтобы **потреблять строки логов** (или OpenMetrics-текст) из топика и разбирать их grok / mtail / vrl / `prometheus_metrics`, укажите URL с топиком на этих handler'ах — см. [kafka_logs.md](kafka_logs.md).
 

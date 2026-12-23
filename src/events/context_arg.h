@@ -99,6 +99,8 @@ struct context_arg
 	char *key;
 	char *parser_name;
 	void *parser_handler;
+	void *jmx_cfg;
+	uint8_t jmx_cfg_bad;
 	char *mesg;
 	size_t mesg_len;
 	char *stdin_s;

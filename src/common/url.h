@@ -25,6 +25,7 @@
 #define APROTO_KAFKA    24
 #define APROTO_KMSG     25
 #define APROTO_GRPC     26
+#define APROTO_JMX      27
 #include <stdio.h>
 typedef struct host_aggregator_info
 {

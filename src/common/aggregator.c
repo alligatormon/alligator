@@ -19,6 +19,7 @@
 #include "events/ws_client.h"
 #include "events/kafka_consumer.h"
 #include "parsers/kafka.h"
+#include "parsers/jmx.h"
 #include "events/kmsg.h"
 #include "dynconf/sd.h"
 #include "resolver/resolver.h"
@@ -362,6 +363,8 @@ void aggregators_ht_unlink(context_arg *carg)
 
 void smart_aggregator_del(context_arg *carg)
 {
+	if (carg->parser_name && !strcmp(carg->parser_name, "jmx") && !carg->lock)
+		jmx_client_release(carg);
 	if (carg->resolver)
 		resolver_del(carg);
 	else if (carg->transport == APROTO_UNIXGRAM)
@@ -847,6 +850,7 @@ void aggregate_ctx_init()
 	moosefs_parser_push();
 	mongodb_parser_push();
 	kafka_parser_push();
+	jmx_parser_push();
 	keepalived_parser_push();
 	dns_parser_push();
 	influxdb_parser_push();
