@@ -156,7 +156,51 @@ Nginx JSON access logs (retries on `","`, fallback / second group on `" : "`): s
 
 (Also under `src/external/amtail/examples/` in this repo.)
 
-## 8) Upstream Google mtail Script Examples
+## 8) Postfix-style `queue_id` Correlation (Hidden Maps, `del`, `del ... after`, `limit`)
+
+Correlate Postfix queue records with campaign metadata without exporting `queue_id` as a metric label. Both correlation maps are `hidden`, so no per-queue metric series are created.
+
+Mtail script (`/etc/alligator/mtail/postfix_correlation.mtail`):
+
+```
+hidden text campaign_id_by_queue by queue_id limit 100000
+hidden text campaign_run_by_queue by queue_id limit 100000
+
+counter campaign_started by campaign_id, campaign_run
+counter campaign_delivered by campaign_id, campaign_run
+
+/^queued (?P<queue_id>\w+) (?P<campaign_id>\w+) (?P<campaign_run>\w+)$/ {
+  campaign_id_by_queue[$queue_id] = $campaign_id
+  campaign_run_by_queue[$queue_id] = $campaign_run
+  campaign_started[$campaign_id, $campaign_run]++
+  del campaign_id_by_queue[$queue_id] after 48h
+  del campaign_run_by_queue[$queue_id] after 48h
+}
+
+/^delivered (?P<queue_id>\w+)$/ {
+  $cid = campaign_id_by_queue[$queue_id]
+  $crun = campaign_run_by_queue[$queue_id]
+  if ($cid != "" && $crun != "") {
+    campaign_delivered[$cid, $crun]++
+  }
+  del campaign_id_by_queue[$queue_id]
+  del campaign_run_by_queue[$queue_id]
+}
+```
+
+Lifecycle behavior:
+
+- Normal completion: the `delivered` line reads the hidden values and immediately `del`s both entries.
+- Lost completion: `del ... after 48h` expires entries 48 hours after their last write (monotonic processing time). Scheduling expiry does not count as a write, and reads do not extend TTL.
+- Unexpected cardinality: `limit 100000` synchronously evicts the least-recently-used entry when a new `queue_id` would exceed the limit.
+- Missing/expired reads return the empty string and do not allocate or evict anything.
+- `campaign_started` / `campaign_delivered` export only `campaign_id` and `campaign_run` labels; `queue_id` never appears as a label.
+- Lifecycle counters `alligator_mtail_variables_entries`, `alligator_mtail_variables_deleted_total`, `alligator_mtail_variables_expired_total`, and `alligator_mtail_variables_evicted_total` are labeled by `program`, `context`, and `variable` for observability without per-queue cardinality.
+- Reloading the `mtail` context clears correlation state and exported series from the previous generation.
+
+See also the bundled example: `src/external/amtail/examples/postfix_correlation.mtail`.
+
+## 9) Upstream Google mtail Script Examples
 
 For ready-to-use mtail programs, see the official examples directory:
 

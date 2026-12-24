@@ -77,6 +77,8 @@ typedef struct query_pass {
 } query_pass;
 
 void metric_add(char *name, alligator_ht *labels, void* value, int8_t type, context_arg *carg);
+/* Delete one already-exported series through the same labels/filter/transform pipeline as metric_add. */
+void metric_delete_ctx(char *name, alligator_ht *labels, context_arg *carg);
 /* Merge carg labels and apply metricstransform. name must be a writable buffer. */
 void metric_apply_context_labels(char *name, alligator_ht *labels, context_arg *carg);
 /* ttl_override > 0 bypasses get_ttl. ns_override NULL uses the carg namespace. */

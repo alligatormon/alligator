@@ -107,15 +107,17 @@ int amtail_push(json_t *amtail)
 		return 0;
 	}
 
-	amtail_node *old = amtail_node_get(name);
-	if (old)
-		amtail_del(name);
-
 	amtail_node *an = calloc(1, sizeof(*an));
+	if (!an)
+	{
+		glog(L_ERROR, "amtail_push: out of memory for '%s'\n", name);
+		return 0;
+	}
 	an->name = strdup(name);
 	an->script = strdup(script_path);
 	an->bytecode = bytecode;
-    an->amtail_ll = amtail_ll;
+	an->amtail_ll = amtail_ll;
+	an->refs = 1; /* registry ownership */
 	uv_mutex_init(&an->lock);
 
 	json_t *jkey = json_object_get(amtail, "key");
@@ -123,7 +125,11 @@ int amtail_push(json_t *amtail)
 	if (key && *key)
 		an->key = strdup(key);
 
-	alligator_ht_insert(ac->amtail, &(an->node), an, tommy_strhash_u32(0, an->name));
+	if (!amtail_node_install(an))
+	{
+		amtail_node_free(an);
+		return 0;
+	}
 
 	return 1;
 }

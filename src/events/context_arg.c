@@ -1,4 +1,5 @@
 #include "events/context_arg.h"
+#include "amtail/type.h"
 #include "events/tls.h"
 #include "events/proxy.h"
 #include "events/filetailer.h"
@@ -95,6 +96,8 @@ context_arg *carg_copy(context_arg *src)
 	carg->amtail_touch_cap = 0;
 	carg->amtail_touch_seq = 0;
 	carg->amtail_last_ttl_refresh_sec = 0;
+	carg->amtail_variables_prepared = 0;
+	carg->amtail_binding = NULL;
 	carg->filetailer_restart_idle_active = 0;
 	carg->filetailer_pending = NULL;
 	carg->filetailer_rr_after[0] = '\0';
@@ -443,6 +446,10 @@ void carg_free(context_arg *carg)
 	 * dereferences their carg back-pointer, so it must not outlive us. */
 	resolver_udp_pending_del(NULL, carg);
 
+	/* Tear down mtail state before freeing namespace/labels/filter/transform
+	 * fields: series and lifecycle metric cleanup still needs them. */
+	amtail_carg_cleanup(carg);
+
 	char mesg_preview[160];
 
 	carglog(carg, L_DEBUG, "FREE context argument %p with hostname '%s', key '%s'(%p), with mesg '%s'\n",
@@ -535,13 +542,6 @@ void carg_free(context_arg *carg)
 
 	if (carg->hist_buckets)
 		free(carg->hist_buckets);
-
-	if (carg->amtail_touch_buf)
-		free(carg->amtail_touch_buf);
-
-	if (carg->amtail_variables) {
-		amtail_variables_free(carg->amtail_variables);
-	}
 
 	if (carg->amtail_tail)
 		string_free(carg->amtail_tail);

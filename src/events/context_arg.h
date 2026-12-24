@@ -79,6 +79,12 @@ typedef struct metric_datatypes {
 } metric_datatypes;
 
 typedef struct amtail_variable amtail_variable;
+/* Owned expanded-key reference queued for touched export (no raw variable pointers). */
+typedef struct amtail_touch_entry {
+	char *key;
+	size_t key_len;
+} amtail_touch_entry;
+struct amtail_context_binding;
 
 /* selector.h already has: typedef struct context_arg context_arg; (C99 forbids a second typedef). */
 struct context_arg
@@ -448,7 +454,7 @@ struct context_arg
 	uint8_t ml_lb_ready;
 	// Mtail: variables touched in the current handler pass (export + TTL refresh).
 	uint32_t amtail_touch_seq;
-	amtail_variable **amtail_touch_buf;
+	amtail_touch_entry *amtail_touch_buf;
 	size_t amtail_touch_n;
 	size_t amtail_touch_cap;
 	/* Wall-clock second of last full mtail export (TTL refresh for idle series). */
@@ -457,6 +463,8 @@ struct context_arg
 	uint32_t amtail_full_export_ttl_interval_sec;
 	// Set after VARIABLE decls from shared bytecode are inserted into amtail_variables.
 	uint8_t amtail_variables_prepared;
+	/* Per-context amtail binding (lock + owned script node ref); owned by amtail runtime. */
+	struct amtail_context_binding *amtail_binding;
 
 	/* Per-stream avrl/VRL runtime (opaque vrl_stream* owned by this carg). */
 	void *vrl_stream;
