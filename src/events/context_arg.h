@@ -468,6 +468,8 @@ struct context_arg
 
 	/* Per-stream avrl/VRL runtime (opaque vrl_stream* owned by this carg). */
 	void *vrl_stream;
+	/* Per-aggregate supervisor log tail state (opaque sup_log_state* owned by this carg). */
+	void *supervisor_log_state;
 	uv_idle_t filetailer_restart_idle;
 	uint8_t filetailer_restart_idle_active;
 	/* Paths with read_dirty that need another open→read→close (directory

@@ -826,6 +826,7 @@ void aggregate_ctx_init()
 	openvpn_parser_push();
 	openclaw_parser_push();
 	opennebula_parser_push();
+	supervisor_parser_push();
 	openstack_parser_push();
 	dummy_parser_push();
 	named_parser_push();

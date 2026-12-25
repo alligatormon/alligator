@@ -21,6 +21,7 @@
 #include "common/http_limit.h"
 #include "external/amtail/variables.h"
 #include "vrl/type.h"
+#include "parsers/multiparser.h"
 extern aconf *ac;
 
 context_arg *carg_copy(context_arg *src)
@@ -98,6 +99,7 @@ context_arg *carg_copy(context_arg *src)
 	carg->amtail_last_ttl_refresh_sec = 0;
 	carg->amtail_variables_prepared = 0;
 	carg->amtail_binding = NULL;
+	carg->supervisor_log_state = NULL;
 	carg->filetailer_restart_idle_active = 0;
 	carg->filetailer_pending = NULL;
 	carg->filetailer_rr_after[0] = '\0';
@@ -547,6 +549,7 @@ void carg_free(context_arg *carg)
 		string_free(carg->amtail_tail);
 
 	vrl_stream_free(carg);
+	supervisor_carg_cleanup(carg);
 
 	if (carg->ml_lb_ready)
 		alligator_linebuf_free(&carg->ml_lb);

@@ -1,5 +1,13 @@
 Changelog
 
+## 3.4.0
+
+- **supervisor (aggregate parser):** native `supervisor` handler scrapes `supervisord` over XML-RPC with one `system.multicall` request (`getAllProcessInfo`, `getState`, `getPID`, `getAPIVersion`, `getSupervisorVersion`, `getIdentification`) and/or tails the main `supervisord.log` for lifecycle counters (`spawned`, `success`, `exited`, `stopped`, `gave up`). Supports HTTP/HTTPS/unix sockets, per-item multicall faults, numeric XML entities, and emits process/group state and log event metrics; resource usage stays with the system process collector or cAdvisor.
+
+## 3.3.1
+
+- PowerDNS: fixed `powerdns_parser_push()` is registered at startup. The parser existed, but it was never pushed, so PowerDNS aggregates produced no series.
+
 ## 3.3.0
 
 - **grok:** `type none;` ships named captures to `log_channel_out` and emits no series (primary or `counter` / `gauge` / `bucket` / `quantiles` / `splited_*`). `name` stays the pattern id. Without `log_channel_out` a match produces nothing. mtail already skips `hidden` variables; see `doc/mtail/README.md`.

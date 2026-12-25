@@ -179,6 +179,7 @@ More information about the aggregate directive can be found in [aggregate](doc/a
 - [opennebula](doc/parsers/opennebula.md)
 - [openstack](doc/parsers/openstack.md)
 - [openclaw](doc/parsers/openclaw.md)
+- [supervisor](doc/parsers/supervisor.md)
 - [hadoop](https://github.com/alligatormon/alligator/blob/master/doc/parsers/hadoop.md)
 - [snmp](https://github.com/alligatormon/alligator/blob/master/doc/parsers/snmp.md)
 - [aerospike](https://github.com/alligatormon/alligator/blob/master/doc/parsers/aerospike.md)

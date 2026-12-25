@@ -491,6 +491,304 @@ void api_test_parser_opennebula()
     parser_push_roundtrip_n("opennebula", opennebula_parser_push, 4, "opennebula_hosts");
 }
 
+void api_test_parser_supervisor()
+{
+    /* Real supervisord 4.x system.multicall response: each result is the raw
+     * value, not wrapped in a single-item array. */
+    const char *multicall =
+        "<?xml version=\"1.0\"?>"
+        "<methodResponse><params><param><value><array><data>"
+        "<value><array><data>"
+        "<value><struct>"
+        "<member><name>name</name><value><string>web</string></value></member>"
+        "<member><name>group</name><value><string>g1</string></value></member>"
+        "<member><name>start</name><value><int>1000</int></value></member>"
+        "<member><name>stop</name><value><int>0</int></value></member>"
+        "<member><name>now</name><value><int>1100</int></value></member>"
+        "<member><name>state</name><value><int>20</int></value></member>"
+        "<member><name>pid</name><value><int>123</int></value></member>"
+        "<member><name>exitstatus</name><value><int>0</int></value></member>"
+        "<member><name>spawnerr</name><value><string></string></value></member>"
+        "</struct></value>"
+        "<value><struct>"
+        "<member><name>name</name><value><string>worker</string></value></member>"
+        "<member><name>group</name><value><string>g2</string></value></member>"
+        "<member><name>start</name><value><int>0</int></value></member>"
+        "<member><name>stop</name><value><int>1090</int></value></member>"
+        "<member><name>now</name><value><int>1100</int></value></member>"
+        "<member><name>state</name><value><int>200</int></value></member>"
+        "<member><name>pid</name><value><int>0</int></value></member>"
+        "<member><name>exitstatus</name><value><int>1</int></value></member>"
+        "<member><name>spawnerr</name><value><string>boom</string></value></member>"
+        "</struct></value>"
+        "</data></array></value>"
+        "<value><struct>"
+        "<member><name>statecode</name><value><int>1</int></value></member>"
+        "<member><name>statename</name><value><string>RUNNING</string></value></member>"
+        "</struct></value>"
+        "<value><int>4242</int></value>"
+        "<value><string>3.0</string></value>"
+        "<value><string>4.2.5</string></value>"
+        "<value><string>supervisor</string></value>"
+        "</data></array></value></param></params></methodResponse>";
+
+    context_arg *carg = calloc(1, sizeof(*carg));
+    carg->proto = APROTO_HTTP;
+    carg->transport = APROTO_TCP;
+    supervisor_handler((char *)multicall, strlen(multicall), carg);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, carg->parser_status);
+    metric_test_run(CMP_EQUAL, "supervisor_up", "supervisor_up", 1);
+    metric_test_run(CMP_EQUAL, "supervisor_state_code", "supervisor_state_code", 1);
+    metric_test_run(CMP_EQUAL, "supervisor_pid", "supervisor_pid", 4242);
+    metric_test_run(CMP_EQUAL, "supervisor_processes_total", "supervisor_processes_total", 2);
+    metric_test_run(CMP_EQUAL, "supervisor_processes{state=\"RUNNING\"}", "supervisor_processes", 1);
+    metric_test_run(CMP_EQUAL, "supervisor_processes{state=\"FATAL\"}", "supervisor_processes", 1);
+    metric_test_run(CMP_EQUAL, "supervisor_processes{state=\"STOPPED\"}", "supervisor_processes", 0);
+    metric_test_run(CMP_EQUAL, "supervisor_process_state{group=\"g1\",process=\"web\"}", "supervisor_process_state", 20);
+    metric_test_run(CMP_EQUAL, "supervisor_process_running{group=\"g1\",process=\"web\"}", "supervisor_process_running", 1);
+    metric_test_run(CMP_EQUAL, "supervisor_process_start_time_seconds{group=\"g1\",process=\"web\"}", "supervisor_process_start_time_seconds", 1000);
+    metric_test_run(CMP_EQUAL, "supervisor_process_last_stop_time_seconds{group=\"g1\",process=\"web\"}", "supervisor_process_last_stop_time_seconds", 0);
+    metric_test_run(CMP_EQUAL, "supervisor_process_uptime_seconds{group=\"g1\",process=\"web\"}", "supervisor_process_uptime_seconds", 100);
+    metric_test_run(CMP_EQUAL, "supervisor_process_last_stop_age_seconds{group=\"g1\",process=\"web\"}", "supervisor_process_last_stop_age_seconds", 0);
+    metric_test_run(CMP_EQUAL, "supervisor_process_pid{group=\"g1\",process=\"web\"}", "supervisor_process_pid", 123);
+    metric_test_run(CMP_EQUAL, "supervisor_process_exit_status{group=\"g1\",process=\"web\"}", "supervisor_process_exit_status", 0);
+    metric_test_run(CMP_EQUAL, "supervisor_process_spawn_error{group=\"g1\",process=\"web\"}", "supervisor_process_spawn_error", 0);
+    metric_test_run(CMP_EQUAL, "supervisor_process_running{group=\"g2\",process=\"worker\"}", "supervisor_process_running", 0);
+    metric_test_run(CMP_EQUAL, "supervisor_process_uptime_seconds{group=\"g2\",process=\"worker\"}", "supervisor_process_uptime_seconds", 0);
+    metric_test_run(CMP_EQUAL, "supervisor_process_last_stop_age_seconds{group=\"g2\",process=\"worker\"}", "supervisor_process_last_stop_age_seconds", 10);
+    metric_test_run(CMP_EQUAL, "supervisor_process_spawn_error{group=\"g2\",process=\"worker\"}", "supervisor_process_spawn_error", 1);
+    metric_test_run(CMP_EQUAL, "supervisor_group_processes{group=\"g1\",state=\"RUNNING\"}", "supervisor_group_processes", 1);
+    metric_test_run(CMP_EQUAL, "supervisor_group_processes{group=\"g2\",state=\"FATAL\"}", "supervisor_group_processes", 1);
+    metric_test_run(CMP_EQUAL, "supervisor_info{version=\"4.2.5\",api_version=\"3.0\",identifier=\"supervisor\"}", "supervisor_info", 1);
+    carg_free(carg);
+
+    /* Wrapped single-item arrays (older docs / proxies) are still accepted. */
+    const char *wrapped =
+        "<?xml version=\"1.0\"?>"
+        "<methodResponse><params><param><value><array><data>"
+        "<value><array><data><value><array><data>"
+        "<value><struct>"
+        "<member><name>name</name><value><string>wrapped</string></value></member>"
+        "<member><name>group</name><value><string>gw</string></value></member>"
+        "<member><name>start</name><value><int>10</int></value></member>"
+        "<member><name>now</name><value><int>25</int></value></member>"
+        "<member><name>state</name><value><int>20</int></value></member>"
+        "</struct></value>"
+        "</data></array></value></data></array></value>"
+        "<value><array><data><value><struct>"
+        "<member><name>statecode</name><value><int>1</int></value></member>"
+        "</struct></value></data></array></value>"
+        "<value><array><data><value><int>77</int></value></data></array></value>"
+        "<value><array><data><value><string>3.0</string></value></data></array></value>"
+        "<value><array><data><value><string>4.2.5</string></value></data></array></value>"
+        "<value><array><data><value><string>wrapped-id</string></value></data></array></value>"
+        "</data></array></value></param></params></methodResponse>";
+    carg = calloc(1, sizeof(*carg));
+    carg->proto = APROTO_HTTP;
+    carg->transport = APROTO_TCP;
+    supervisor_handler((char *)wrapped, strlen(wrapped), carg);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, carg->parser_status);
+    metric_test_run(CMP_EQUAL, "supervisor_up", "supervisor_up", 1);
+    metric_test_run(CMP_EQUAL, "supervisor_state_code", "supervisor_state_code", 1);
+    metric_test_run(CMP_EQUAL, "supervisor_pid", "supervisor_pid", 77);
+    metric_test_run(CMP_EQUAL, "supervisor_processes_total", "supervisor_processes_total", 1);
+    metric_test_run(CMP_EQUAL, "supervisor_process_state{group=\"gw\",process=\"wrapped\"}", "supervisor_process_state", 20);
+    metric_test_run(CMP_EQUAL, "supervisor_process_uptime_seconds{group=\"gw\",process=\"wrapped\"}", "supervisor_process_uptime_seconds", 15);
+    metric_test_run(CMP_EQUAL, "supervisor_info{version=\"4.2.5\",api_version=\"3.0\",identifier=\"wrapped-id\"}", "supervisor_info", 1);
+    carg_free(carg);
+
+    /* Empty process list is a successful scrape, not an error. */
+    const char *empty =
+        "<?xml version=\"1.0\"?>"
+        "<methodResponse><params><param><value><array><data>"
+        "<value><array><data></data></array></value>"
+        "<value><struct><member><name>statecode</name><value><int>1</int></value></member></struct></value>"
+        "</data></array></value></param></params></methodResponse>";
+    carg = calloc(1, sizeof(*carg));
+    carg->proto = APROTO_HTTP;
+    carg->transport = APROTO_TCP;
+    supervisor_handler((char *)empty, strlen(empty), carg);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, carg->parser_status);
+    metric_test_run(CMP_EQUAL, "supervisor_up", "supervisor_up", 1);
+    metric_test_run(CMP_EQUAL, "supervisor_state_code", "supervisor_state_code", 1);
+    metric_test_run(CMP_EQUAL, "supervisor_processes_total", "supervisor_processes_total", 0);
+    metric_test_run(CMP_EQUAL, "supervisor_processes{state=\"RUNNING\"}", "supervisor_processes", 0);
+    carg_free(carg);
+
+    /* Per-item multicall fault: state result still emitted, up=0 because process list failed. */
+    const char *fault_call =
+        "<?xml version=\"1.0\"?>"
+        "<methodResponse><params><param><value><array><data>"
+        "<value><struct><member><name>faultCode</name><value><int>1</int></value></member>"
+        "<member><name>faultString</name><value><string>denied</string></value></member></struct></value>"
+        "<value><struct>"
+        "<member><name>statecode</name><value><int>0</int></value></member>"
+        "</struct></value>"
+        "</data></array></value></param></params></methodResponse>";
+    carg = calloc(1, sizeof(*carg));
+    carg->proto = APROTO_HTTP;
+    carg->transport = APROTO_TCP;
+    supervisor_handler((char *)fault_call, strlen(fault_call), carg);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, carg->parser_status);
+    metric_test_run(CMP_EQUAL, "supervisor_up", "supervisor_up", 0);
+    metric_test_run(CMP_EQUAL, "supervisor_state_code", "supervisor_state_code", 0);
+    carg_free(carg);
+
+    /* Top-level XML-RPC fault. */
+    const char *top_fault =
+        "<?xml version=\"1.0\"?>"
+        "<methodResponse><fault><value><struct>"
+        "<member><name>faultCode</name><value><int>1</int></value></member>"
+        "<member><name>faultString</name><value><string>boom</string></value></member>"
+        "</struct></value></fault></methodResponse>";
+    carg = calloc(1, sizeof(*carg));
+    carg->proto = APROTO_HTTP;
+    carg->transport = APROTO_TCP;
+    supervisor_handler((char *)top_fault, strlen(top_fault), carg);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, carg->parser_status);
+    metric_test_run(CMP_EQUAL, "supervisor_up", "supervisor_up", 0);
+    carg_free(carg);
+
+    /* Invalid response. */
+    carg = calloc(1, sizeof(*carg));
+    carg->proto = APROTO_HTTP;
+    carg->transport = APROTO_TCP;
+    supervisor_handler("not xml", 7, carg);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, carg->parser_status);
+    metric_test_run(CMP_EQUAL, "supervisor_up", "supervisor_up", 0);
+    carg_free(carg);
+
+    /* Direct getAllProcessInfo array, with named and numeric XML entities. */
+    const char *direct =
+        "<?xml version=\"1.0\"?>"
+        "<methodResponse><params><param><value><array><data>"
+        "<value><struct>"
+        "<member><name>name</name><value><string>direct&#39;s</string></value></member>"
+        "<member><name>group</name><value><string>g&amp;3</string></value></member>"
+        "<member><name>start</name><value><int>100</int></value></member>"
+        "<member><name>stop</name><value><int>0</int></value></member>"
+        "<member><name>now</name><value><int>150</int></value></member>"
+        "<member><name>state</name><value><int>20</int></value></member>"
+        "<member><name>pid</name><value><int>55</int></value></member>"
+        "<member><name>exitstatus</name><value><int>0</int></value></member>"
+        "<member><name>spawnerr</name><value><string></string></value></member>"
+        "</struct></value>"
+        "</data></array></value></param></params></methodResponse>";
+    carg = calloc(1, sizeof(*carg));
+    carg->proto = APROTO_HTTP;
+    carg->transport = APROTO_TCP;
+    supervisor_handler((char *)direct, strlen(direct), carg);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, carg->parser_status);
+    metric_test_run(CMP_EQUAL, "supervisor_up", "supervisor_up", 1);
+    metric_test_run(CMP_EQUAL, "supervisor_processes_total", "supervisor_processes_total", 1);
+    metric_test_run(CMP_EQUAL, "supervisor_process_state{group=\"g&3\",process=\"direct's\"}", "supervisor_process_state", 20);
+    metric_test_run(CMP_EQUAL, "supervisor_process_uptime_seconds{group=\"g&3\",process=\"direct's\"}", "supervisor_process_uptime_seconds", 50);
+    carg_free(carg);
+
+    /* Log tailing with chunk split in the middle of a line, CRLF, and a
+     * message-body false positive that must not be counted. */
+    const char *chunk1 =
+        "2026-01-01 10:00:00,001 INFO spawned: 'web' with pid 123\r\n"
+        "2026-01-01 10:00:01,000 INFO success: web entered RUNNING state, proc";
+    const char *chunk2 =
+        "ess has stayed up for > than 1 seconds (startsecs)\n"
+        "2026-01-01 10:00:02,000 INFO exited: web (exit status 1; not expected)\n"
+        "2026-01-01 10:00:02,001 INFO spawned: 'web' with pid 124\n"
+        "2026-01-01 10:00:02,002 WARN gave up: web entered FATAL state, too many start retries too quickly\n"
+        "2026-01-01 10:00:03,000 INFO stopped: web (exit status 0)\n"
+        "2026-01-01 10:00:04,000 INFO note: exited: web (exit status 9; not expected)\n";
+    carg = calloc(1, sizeof(*carg));
+    carg->transport = APROTO_FILE;
+    carg->proto = APROTO_FILE;
+    supervisor_handler((char *)chunk1, strlen(chunk1), carg);
+    supervisor_handler((char *)chunk2, strlen(chunk2), carg);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, carg->parser_status);
+    metric_test_run(CMP_EQUAL, "supervisor_process_starts_total{process=\"web\"}", "supervisor_process_starts_total", 2);
+    metric_test_run(CMP_EQUAL, "supervisor_process_restarts_total{process=\"web\"}", "supervisor_process_restarts_total", 1);
+    metric_test_run(CMP_EQUAL, "supervisor_process_stable_starts_total{process=\"web\"}", "supervisor_process_stable_starts_total", 1);
+    metric_test_run(CMP_EQUAL, "supervisor_process_exits_total{process=\"web\"}", "supervisor_process_exits_total", 1);
+    metric_test_run(CMP_EQUAL, "supervisor_process_unexpected_exits_total{process=\"web\"}", "supervisor_process_unexpected_exits_total", 1);
+    metric_test_run(CMP_EQUAL, "supervisor_process_gave_up_total{process=\"web\"}", "supervisor_process_gave_up_total", 1);
+    metric_test_run(CMP_EQUAL, "supervisor_process_stops_total{process=\"web\"}", "supervisor_process_stops_total", 1);
+    metric_test_run(CMP_EQUAL, "supervisor_process_last_exit_status{process=\"web\"}", "supervisor_process_last_exit_status", 0);
+    carg_free(carg);
+
+    /* Log state lives on carg->supervisor_log_state; carg->data stays independent. */
+    carg = calloc(1, sizeof(*carg));
+    carg->transport = APROTO_FILE;
+    carg->proto = APROTO_FILE;
+    carg->data = strdup("foreign");
+    carg->data_allocated = 1;
+    supervisor_handler((char *)chunk1, strlen(chunk1), carg);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, carg->parser_status);
+    metric_test_run(CMP_EQUAL, "supervisor_process_starts_total{process=\"web\"}", "supervisor_process_starts_total", 1);
+    carg_free(carg);
+
+    /* XML-RPC request generation. */
+    host_aggregator_info *hi = parse_url("http://user:pass@127.0.0.1:9001", strlen("http://user:pass@127.0.0.1:9001"));
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, hi);
+    string *msg = supervisor_mesg(hi, NULL, NULL, NULL);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, msg);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(msg->s, "POST /RPC2 HTTP/1.0\r\n") != NULL);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(msg->s, "Content-Type: text/xml\r\n") != NULL);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(msg->s, "Authorization: Basic dXNlcjpwYXNz\r\n") != NULL);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(msg->s, "system.multicall") != NULL);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(msg->s, "supervisor.getAllProcessInfo") != NULL);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(msg->s, "supervisor.getIdentification") != NULL);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(msg->s, "</methodCall>") != NULL);
+    char *sep = strstr(msg->s, "\r\n\r\n");
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, sep);
+    size_t body_len = msg->l - ((size_t)(sep - msg->s) + 4);
+    char *clh = strstr(msg->s, "Content-Length: ");
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, clh);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, (int)body_len,
+        (int)strtol(clh + strlen("Content-Length: "), NULL, 10));
+    string_free(msg);
+    url_free(hi);
+
+    hi = parse_url("http://unix:/var/run/supervisor.sock:/RPC2", strlen("http://unix:/var/run/supervisor.sock:/RPC2"));
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, hi);
+    msg = supervisor_mesg(hi, NULL, NULL, NULL);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, msg);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(msg->s, "POST /RPC2 HTTP/1.0\r\n") != NULL);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(msg->s, "Host: localhost\r\n") != NULL);
+    string_free(msg);
+    url_free(hi);
+
+    hi = parse_url("http://127.0.0.1:9001/custom", strlen("http://127.0.0.1:9001/custom"));
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, hi);
+    msg = supervisor_mesg(hi, NULL, NULL, NULL);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, msg);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(msg->s, "POST /custom HTTP/1.0\r\n") != NULL);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(msg->s, "/RPC2") == NULL);
+    string_free(msg);
+    url_free(hi);
+
+    alligator_ht *env = alligator_ht_init(NULL);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, env);
+    env_struct_push_alloc(env, (char *)"X-Test", (char *)"1");
+    env_struct_push_alloc(env, (char *)"Content-Type", (char *)"application/foo");
+    env_struct_push_alloc(env, (char *)"Content-Length", (char *)"999");
+    hi = parse_url("http://127.0.0.1:9001/RPC2", strlen("http://127.0.0.1:9001/RPC2"));
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, hi);
+    msg = supervisor_mesg(hi, NULL, env, NULL);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, msg);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(msg->s, "X-Test: 1\r\n") != NULL);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(msg->s, "Content-Type: text/xml\r\n") != NULL);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(msg->s, "application/foo") == NULL);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(msg->s, "Content-Length: 999") == NULL);
+    string_free(msg);
+    url_free(hi);
+    env_free(env);
+
+    hi = parse_url("file:///var/log/supervisor/supervisord.log", strlen("file:///var/log/supervisor/supervisord.log"));
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, hi);
+    assert_ptr_null(__FILE__, __FUNCTION__, __LINE__, supervisor_mesg(hi, NULL, NULL, NULL));
+    url_free(hi);
+
+    parser_push_roundtrip("supervisor", supervisor_parser_push);
+}
+
 static string *os_mock_file(char *binary, char *pathbuf, const char *name)
 {
     char extra[PATH_MAX];
