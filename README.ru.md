@@ -180,6 +180,7 @@ aggregate {
 - [opennebula](doc/ru/parsers/opennebula.md)
 - [openstack](doc/ru/parsers/openstack.md)
 - [openclaw](doc/ru/parsers/openclaw.md)
+- [supervisor](doc/ru/parsers/supervisor.md)
 - [hadoop](doc/ru/parsers/hadoop.md)
 - [snmp](doc/ru/parsers/snmp.md)
 - [aerospike](doc/ru/parsers/aerospike.md)

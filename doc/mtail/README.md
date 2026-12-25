@@ -24,6 +24,7 @@ There are two main parts:
    - Incomplete line tails are buffered and prepended to the next chunk
    - VM variables are converted to Alligator metrics
    - Full variable export (for metric **TTL** refresh on idle series) runs on the first chunk and then at least every **`mtail_full_export_interval`** seconds; between those, only touched variables are exported (see [mtail configuration](configuration.md#mtail_full_export_interval))
+   - Expired VM values are reclaimed under the owning context lock both on ingest and by the periodic housekeeping GC; removed visible series are deleted immediately and are not resurrected by a later full export
 
 ## How Script Selection Works
 
@@ -75,10 +76,40 @@ hidden counter scratch
 
 A script with only `emit_log` and no `counter` / `gauge` / `histogram` also exports nothing.
 
+## Variable State, `del`, `limit`, and TTL
+
+Bounded amtail maps use the Google mtail programming model. The supported syntax is:
+
+```mtail
+hidden text campaign_id_by_queue by queue_id limit 100000
+
+# write and schedule expiry
+campaign_id_by_queue[$queue_id] = $campaign_id
+del campaign_id_by_queue[$queue_id] after 48h
+
+# immediate removal
+del campaign_id_by_queue[$queue_id]
+```
+
+Semantics:
+
+- `del variable[$key]` immediately removes one expanded entry. Deleting a missing key is a no-op and does not allocate an entry.
+- `del variable[$key] after duration` attaches an expiry deadline to an existing entry; it does not delete it immediately and does not count as a value write. Writes refresh the deadline. Reads do not extend TTL.
+- `limit N` bounds the number of expanded entries per declaration. The limit counts only live entries: expired values are reclaimed synchronously before LRU eviction when a new entry is created at capacity. Creating an entry at capacity evicts the least-recently-used live entry. Reads and writes refresh LRU recency, while TTL is based only on the last write.
+- `del ... after duration` accepts Go-style duration literals: units `ns`, `us`, `µs`, `μs`, `ms`, `s`, `m`, and `h`; compound values such as `1h30m`; and fractional values such as `1.5h`. Values are stored internally as nanoseconds.
+- Durations use a monotonic processing clock (not log timestamps and not wall-clock time), so historical timestamps cannot expire values prematurely.
+- Reads (and misses) are non-inserting. A missing or expired read returns the type's empty value (`0`, `0.0`, empty string) and overwrites the destination register, so stale captures are not reused. A read never creates an entry.
+- Expiry is checked on lookup and when inserting at capacity; periodic GC reclaims values that are never read again. Reclamation cadence affects only how long physically unused expired slots may linger when no lookup or insert occurs; logical absence and `limit` enforcement do not wait for periodic GC.
+- VM state expiry is independent from Alligator's exported metric TTL and `mtail_full_export_interval`. Removing a visible value (explicit `del`, expiry, or eviction) immediately removes its exported counter/gauge/histogram series, including all histogram components. A later full export cannot resurrect it.
+- `hidden` maps keep internal state and can be bounded with `limit`, but do not export per-key series (for example, no `queue_id` label and no per-queue metric series).
+- Reloading or replacing a program starts a fresh VM state generation: old variable stores and exported series are removed, and correlation state is not preserved across reload or restart.
+- Each loaded context has its own lock and state. Separate contexts are independent; operations on one context are serialized.
+- Low-cardinality lifecycle metrics are exported per program/context/variable and removed with the owning context: `alligator_mtail_variables_entries` (gauge), `alligator_mtail_variables_deleted_total`, `alligator_mtail_variables_expired_total`, and `alligator_mtail_variables_evicted_total` (counters). They never include map key values such as `queue_id`.
+
 ## Thread Safety
 
-Each loaded mtail context has its own mutex.
-Execution of one context is serialized by this lock to keep bytecode state and line-tail buffering safe.
+Each loaded mtail context has its own mutex and script generation.
+Execution of one context is serialized by this lock to keep bytecode state, variable lifecycle changes, and line-tail buffering safe. Replacing or deleting a program is synchronized with active handlers and deferred destruction keeps old VM state alive until users finish. Separate contexts do not share VM state or lifecycle counters.
 
 ## Logging and Debugging
 

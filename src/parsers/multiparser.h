@@ -188,6 +188,10 @@ string* opennebula_vms_mesg(host_aggregator_info *hi, void *arg, void *env, void
 string* opennebula_vnets_mesg(host_aggregator_info *hi, void *arg, void *env, void *proxy_settings);
 string* opennebula_datastores_mesg(host_aggregator_info *hi, void *arg, void *env, void *proxy_settings);
 void opennebula_parser_push();
+void supervisor_handler(char *metrics, size_t size, context_arg *carg);
+string* supervisor_mesg(host_aggregator_info *hi, void *arg, void *env, void *proxy_settings);
+void supervisor_carg_cleanup(context_arg *carg);
+void supervisor_parser_push();
 void *openstack_data_func(host_aggregator_info *hi, void *arg, void *data);
 void openstack_identity_domains_handler(char *metrics, size_t size, context_arg *carg);
 void openstack_identity_users_handler(char *metrics, size_t size, context_arg *carg);

@@ -1,5 +1,13 @@
 Changelog
 
+## 3.4.0
+
+- **supervisor (aggregate parser):** native `supervisor` handler scrapes `supervisord` over XML-RPC with one `system.multicall` request (`getAllProcessInfo`, `getState`, `getPID`, `getAPIVersion`, `getSupervisorVersion`, `getIdentification`) and/or tails the main `supervisord.log` for lifecycle counters (`spawned`, `success`, `exited`, `stopped`, `gave up`). Supports HTTP/HTTPS/unix sockets, per-item multicall faults, numeric XML entities, and emits process/group state and log event metrics; resource usage stays with the system process collector or cAdvisor.
+
+## 3.3.1
+
+- PowerDNS: fixed `powerdns_parser_push()` is registered at startup. The parser existed, but it was never pushed, so PowerDNS aggregates produced no series.
+
 ## 3.3.0
 
 - **jmx:** native JRMP/RMI client for the JMX 1.4 RMI connector. `aggregate { jmx jmx://host:port/jmxrmi; }` uses the standard TCP client, looks up the registry, opens an `RMIConnection`, and emits MBean attributes. `username` and `password` call `newClient` with the standard two-element string array. Registry TLS and connector TLS are independent; an SSL stub selects connector TLS. Java 8 dynamic proxies for `RMIServer` and `RMIConnection` are accepted when the handler is the standard RMI invocation handler. Certificate verification, `tls_server_name`, and optional client certificates reuse the existing TLS settings. ObjectName and attribute filters, CompositeData, TabularData, dates, enums, and a subset of JMX Exporter mapping rules are documented in `doc/parsers/jmx.md`. Existing unauthenticated cleartext targets keep the `jmx_value` metrics. `jmx_exporter_names=on` emits the Prometheus JMX Exporter default metric names; `jmx_lowercase_output_name=on` lowercases those names. A scrape reads up to 100000 MBeans and 100000 samples after ObjectName filters, and logs a warning when the MBean, attribute, or sample limit stops collection.

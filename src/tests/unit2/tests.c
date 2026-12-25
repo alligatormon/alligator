@@ -416,6 +416,7 @@ gld_done:
 #include "system.h"
 #include "bpf.h"
 #include "config.h"
+#include "amtail.h"
 #include "numeric_test.h"
 #include "ht.h"
 #include "maglev.h"
@@ -6091,6 +6092,7 @@ static void run_config_query_suites(char **argv)
     api_test_parser_fail2ban();
     api_test_parser_openvpn();
     api_test_parser_opennebula();
+    api_test_parser_supervisor();
     api_test_parser_chrony();
     api_test_parser_frr(argv[0]);
     api_test_parser_dnsmasq();
@@ -6727,6 +6729,7 @@ static void run_helpers_and_events_suites(void)
     test_config_plain_fragment_library();
     test_config_generators_amtail_grok_paths();
     test_config_get_amtail_grok_runtime_paths();
+    test_amtail_suite();
     test_config_get_cluster_chromecdp_runtime_paths();
     test_config_get_aggregator_rich_runtime_paths();
     test_config_get_scheduler_x509_lang_runtime_paths();

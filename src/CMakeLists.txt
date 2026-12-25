@@ -381,6 +381,7 @@ set(STATIC_FILES
 	parsers/openvpn.c
 	parsers/openclaw.c
 	parsers/opennebula.c
+	parsers/supervisor.c
 	parsers/openstack.c
 	parsers/named.c
 	parsers/dnsmasq.c

@@ -158,7 +158,51 @@ JSON access-логи nginx (retries по `","`, fallback / вторая груп
 
 (Также в `src/external/amtail/examples/` этого репозитория.)
 
-## 8) Примеры скриптов upstream Google mtail
+## 8) Корреляция Postfix по `queue_id` (hidden-карты, `del`, `del ... after`, `limit`)
+
+Сопоставление записей очереди Postfix с метаданными кампании без экспорта `queue_id` как метки. Обе карты корреляции — `hidden`, поэтому серии метрик на каждый queue не создаются.
+
+Скрипт mtail (`/etc/alligator/mtail/postfix_correlation.mtail`):
+
+```
+hidden text campaign_id_by_queue by queue_id limit 100000
+hidden text campaign_run_by_queue by queue_id limit 100000
+
+counter campaign_started by campaign_id, campaign_run
+counter campaign_delivered by campaign_id, campaign_run
+
+/^queued (?P<queue_id>\w+) (?P<campaign_id>\w+) (?P<campaign_run>\w+)$/ {
+  campaign_id_by_queue[$queue_id] = $campaign_id
+  campaign_run_by_queue[$queue_id] = $campaign_run
+  campaign_started[$campaign_id, $campaign_run]++
+  del campaign_id_by_queue[$queue_id] after 48h
+  del campaign_run_by_queue[$queue_id] after 48h
+}
+
+/^delivered (?P<queue_id>\w+)$/ {
+  $cid = campaign_id_by_queue[$queue_id]
+  $crun = campaign_run_by_queue[$queue_id]
+  if ($cid != "" && $crun != "") {
+    campaign_delivered[$cid, $crun]++
+  }
+  del campaign_id_by_queue[$queue_id]
+  del campaign_run_by_queue[$queue_id]
+}
+```
+
+Поведение жизненного цикла:
+
+- Нормальное завершение: строка `delivered` читает hidden-значения и сразу делает `del` обеих записей.
+- Потерянное событие завершения: `del ... after 48h` истекает через 48 часов после последней записи (монотонное время обработки). Планирование истечения не считается записью, а чтения не продлевают TTL.
+- Всплеск кардинальности: `limit 100000` синхронно вытесняет LRU-запись, когда новый `queue_id` превысил бы лимит.
+- Чтение отсутствующего/истёкшего ключа возвращает пустую строку и ничего не создаёт и не вытесняет.
+- `campaign_started` / `campaign_delivered` экспортируют только метки `campaign_id` и `campaign_run`; `queue_id` никогда не становится меткой.
+- Метрики жизненного цикла `alligator_mtail_variables_entries`, `alligator_mtail_variables_deleted_total`, `alligator_mtail_variables_expired_total` и `alligator_mtail_variables_evicted_total` имеют метки `program`, `context`, `variable` для наблюдаемости без кардинальности по queue.
+- Перезагрузка контекста `mtail` очищает состояние корреляции и экспортируемые серии предыдущего поколения.
+
+См. также встроенный пример: `src/external/amtail/examples/postfix_correlation.mtail`.
+
+## 9) Примеры скриптов upstream Google mtail
 
 Готовые программы mtail см. в официальном каталоге примеров:
 

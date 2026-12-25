@@ -76,6 +76,33 @@ After each ingest chunk, Alligator exports mtail VM variables to metrics. For pe
 
 This parameter sets the **minimum wall-clock interval in seconds** between those full exports.
 
+### VM variable lifecycle vs exported metric TTL
+
+These are two separate mechanisms:
+
+| Mechanism | Controlled by | Clock | Effect |
+|-----------|--------------|-------|--------|
+| VM entry lifecycle (`del ... after`) | mtail script | Monotonic processing time | Removes the in-memory map entry and its exported series after the last write + duration |
+| `limit N` LRU eviction | mtail script declaration | Access order | Reclaims expired entries first, then synchronously evicts the least-recently-used live map entry when capacity is exceeded |
+| Exported metric TTL / full export | `mtail_full_export_interval` and Alligator metric TTL (`ttl`) | Wall-clock | Refreshes or expires Alligator metric series on idle streams |
+
+`mtail_full_export_interval` only controls how often Alligator refreshes **metric TTL** by exporting every remaining variable. It does not keep deleted, expired, or evicted VM values alive, and a full export scans only entries still present in the VM store. Expiry GC runs under the context lock during ingest and from periodic housekeeping; lookup and insert-at-capacity check expiry immediately, independently of GC schedule.
+
+`del ... after` durations in scripts accept Go-style literals: `ns`, `us`, `µs`, `μs`, `ms`, `s`, `m`, `h`, compounds such as `1h30m`, and fractions such as `1.5h` (stored as nanoseconds).
+
+Explicit deletion, TTL expiry, and LRU eviction all remove the corresponding visible Alligator series immediately (counter, gauge, histogram buckets/sum/count, with labels, transforms, and namespace applied). `hidden` maps have no exported per-key series, so only their internal state and lifecycle counters change.
+
+Reloading a program (creating/replacing an mtail context with the same `name`) starts a new VM generation: old variable stores and exported series are removed, `amtail_variables_prepared` is reset, and correlation state is not preserved. The same cleanup runs when a context is deleted.
+
+Low-cardinality lifecycle metrics are available with labels `program`, `context`, and `variable` (declaration name, never key values such as `queue_id`):
+
+- `alligator_mtail_variables_entries` (gauge)
+- `alligator_mtail_variables_deleted_total` (counter)
+- `alligator_mtail_variables_expired_total` (counter)
+- `alligator_mtail_variables_evicted_total` (counter)
+
+These series disappear when their context generation is reset or the context is deleted.
+
 ### Behaviour
 
 - **Default:** if the option is omitted or set to an invalid value, the interval is **10 seconds** (same as omitting the field in JSON / plain config).
@@ -165,10 +192,12 @@ With HTTP `DELETE`, Alligator calls the internal mtail context deletion path.
 
 ## Notes and Behavior
 
-- If a context with the same `name` already exists, it is replaced.
+- If a context with the same `name` already exists, it is replaced. Replacement starts a new VM state generation: old variable stores and their exported series are removed, and correlation state is not preserved.
 - If script file cannot be read, context creation fails.
 - If no usable compiled context is available for an mtail handler, parser status is marked as failed for that payload.
 - Entrypoint-level `mtail` value is stored in parser context name and used for lookup.
+- VM entry expiry (`del ... after`) uses monotonic processing time, not the wall clock, and is independent of exported metric TTL. Deleting or expiring a visible entry removes its Alligator series immediately and it is not re-exported by later full exports.
+- `hidden ... limit N` maps stay bounded without creating per-key metric series. Lifecycle counters (`alligator_mtail_variables_*`) are labeled by `program`, `context`, and `variable` only and are removed with their context.
 
 ## Recommended Layout
 

@@ -7,6 +7,7 @@
 #include "metric/namespace.h"
 #include "events/filetailer.h"
 #include "cluster/type.h"
+#include "amtail/type.h"
 
 extern aconf *ac;
 
@@ -91,6 +92,10 @@ static void register_alligator_metric_families(void)
 	namespace_metric_family_set(NULL, NULL, "alligator_loop_delay_seconds", METRIC_TYPE_GAUGE, "Lateness of the last 1s general-loop tick in seconds (0 when on time).");
 	namespace_metric_family_set(NULL, NULL, "alligator_loop_delay_seconds_total", METRIC_TYPE_COUNTER, "Cumulative lateness of the 1s general-loop timer in seconds.");
 	namespace_metric_family_set(NULL, NULL, "alligator_series_dropped_total", METRIC_TYPE_COUNTER, "New series refused because a namespace hit max_series.");
+	namespace_metric_family_set(NULL, NULL, "alligator_mtail_variables_entries", METRIC_TYPE_GAUGE, "Current mtail variable entries (template instances) per program/context/variable.");
+	namespace_metric_family_set(NULL, NULL, "alligator_mtail_variables_deleted_total", METRIC_TYPE_COUNTER, "Total mtail variable entries deleted explicitly per program/context/variable.");
+	namespace_metric_family_set(NULL, NULL, "alligator_mtail_variables_expired_total", METRIC_TYPE_COUNTER, "Total mtail variable entries expired by TTL per program/context/variable.");
+	namespace_metric_family_set(NULL, NULL, "alligator_mtail_variables_evicted_total", METRIC_TYPE_COUNTER, "Total mtail variable entries evicted by the max-limit per program/context/variable.");
 }
 
 void general_loop_cb(uv_timer_t* handle)
@@ -135,6 +140,7 @@ void namespaces_expire_foreach(void *funcarg, void* arg)
 void expire_loop(uv_timer_t* handle)
 {
 	alligator_ht_foreach_arg(ac->_namespace, namespaces_expire_foreach, NULL);
+	amtail_gc_all();
 }
 
 void dump_loop()

@@ -1201,6 +1201,48 @@ void metric_add(char *name, alligator_ht *labels, void* value, int8_t type, cont
 {
 	metric_add_ttl(name, labels, value, type, carg, NULL, -1);
 }
+void metric_delete_ctx(char *name, alligator_ht *labels, context_arg *carg)
+{
+	if (!name)
+	{
+		labels_hash_free(labels);
+		return;
+	}
+	if (numbercheck(name))
+	{
+		labels_hash_free(labels);
+		return;
+	}
+	if (!metric_filter_allow(carg, name, labels))
+	{
+		labels_hash_free(labels);
+		return;
+	}
+
+	namespace_struct *ns = get_namespace_by_carg(carg);
+	if (!ns || !ns->metrictree)
+	{
+		labels_hash_free(labels);
+		return;
+	}
+
+	if (!labels)
+		labels = alligator_ht_init(NULL);
+
+	if (carg && carg->labels)
+		labels_merge(labels, carg->labels);
+	metric_apply_context_transform(name, labels, carg);
+
+	labels_t *labels_list = labels_initiate(ns, labels, name, NULL, ns, 0);
+	if (!labels_list)
+	{
+		labels_hash_free(labels);
+		return;
+	}
+	metric_delete(ns->metrictree, labels_list, ns->expiretree);
+	labels_head_free(labels_list);
+}
+
 
 void metric_add_auto(char *name, void* value, int8_t type, context_arg *carg)
 {
