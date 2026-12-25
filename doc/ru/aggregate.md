@@ -29,7 +29,7 @@ Aggregator включает асинхронные методы для полу�
 - unix (unix://) и unixgram (unixgram://). Включает клиентов Unix-socket поверх SOCK\_STREAM и SOCK\_DGRAM для получения body.
 - file (file://). Включает чтение файла для получения body.
 - kernel log (`kmsg://`). Читает `/dev/kmsg` для `grok` / `mtail` / `vrl`. Не `file:///dev/kmsg`. См. [kmsg.md](../kmsg.md).
-- exec (exec://). Включает выполнение внешней программы и передачу stdout в parser.
+- exec (exec://). Запускает внешнюю программу и передаёт stdout в parser. Скрипт, который печатает Prometheus text, собирается через `prometheus_metrics` — см. [prometheus_metrics.md](parsers/prometheus_metrics.md).
 - WebSocket (ws://) и WebSocket over TLS (wss://). Включает постоянного WebSocket-клиента, передающего каждый полученный text frame в parser.
 - Kafka (`kafka://`). Два применения: (1) парсер `kafka` опрашивает брокеры (metadata/offsets/lag) — [kafka.md](parsers/kafka.md); (2) с `grok` / `mtail` / `vrl` / `prometheus_metrics` / `log` и путём топика (`kafka://brokers/topic`) Alligator потребляет сообщения и передаёт payload в парсер — [kafka_logs.md](parsers/kafka_logs.md).
 - JMX (`jmx://` или `service:jmx:rmi:///jndi/rmi://`). Парсер `jmx` — клиент JRMP на TCP/TLS-клиенте, который читает атрибуты MBean, в том числе с паролем и TLS — [jmx.md](parsers/jmx.md).
@@ -561,7 +561,7 @@ aggregate {
 По умолчанию: -\
 Множественное: нет
 
-Shell-скрипт для aggregate `exec://`. Вывод передаётся в parser.
+Путь, сохранённый в контексте aggregate. Сбор `exec://` запускает команду, записанную после `exec://`. Скрипты, которые печатают OpenMetrics, описаны в [prometheus_metrics](parsers/prometheus_metrics.md).
 
 ## Available parsers
 

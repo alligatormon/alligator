@@ -27,7 +27,7 @@ The aggregator indludes async methods to get stats using various schemas/protoco
 - unix (unix://) and unixgram (unixgram://). Enables the Unix-socket over SOCK\_STREAM and SOCK\_DGRAM clients to get the body.
 - file (file://). Enables the file read to get body.
 - kernel log (`kmsg://`). Reads `/dev/kmsg` for `grok` / `mtail` / `vrl`. Not `file:///dev/kmsg`. See [kmsg.md](kmsg.md).
-- exec (exec://). Enables the execution of an external program and read the stdout to the parser.
+- exec (exec://). Runs an external program and passes stdout to the parser. A script that prints Prometheus text is collected with `prometheus_metrics` — see [prometheus_metrics.md](parsers/prometheus_metrics.md).
 - WebSocket (ws://) and WebSocket over TLS (wss://). Enables a persistent WebSocket client that passes each received text frame to the parser.
 - Kafka (`kafka://`). Two uses: (1) the `kafka` parser talks to brokers for metadata/offsets/lag — [kafka.md](parsers/kafka.md); (2) with `grok` / `mtail` / `vrl` / `prometheus_metrics` / `log` and a topic path (`kafka://brokers/topic`), Alligator consumes messages and feeds payloads to the parser — [kafka_logs.md](parsers/kafka_logs.md).
 - JMX (`jmx://` or `service:jmx:rmi:///jndi/rmi://`). The `jmx` parser is a JRMP client on the TCP/TLS client that reads MBean attributes, including password authentication and TLS — [jmx.md](parsers/jmx.md).
@@ -570,7 +570,7 @@ When reading files or directories, exports file metadata metrics (`file_stat_tim
 Default: -\
 Plural: no
 
-Shell script executed for `exec://` aggregates. Output is passed to the parser.
+Path stored on the aggregate context. An `exec://` collector runs the command written after `exec://`. Scripts that print OpenMetrics are documented in [prometheus_metrics](parsers/prometheus_metrics.md).
 
 ## Available parsers
 

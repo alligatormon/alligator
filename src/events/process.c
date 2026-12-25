@@ -245,7 +245,9 @@ static void process_spawn_failed(context_arg *carg, uv_pipe_t *stdin_pipe, uv_pi
 
 static void process_parse_stdout(context_arg *carg, const char *when)
 {
-	if (!carg || carg->parsed || !carg->parser_handler)
+	/* prometheus_metrics and process register a NULL handler. multiparser
+	 * then falls through to the default OpenMetrics/plain parser. */
+	if (!carg || carg->parsed)
 		return;
 	if (!carg->full_body || !carg->full_body->l)
 		return;
@@ -328,7 +330,7 @@ static void _on_exit(uv_process_t *req, int64_t exit_status, int term_signal)
 
 	process_log_body_snapshot(carg, "exit parse before");
 	carg->process_body_at_exit = carg->full_body ? carg->full_body->l : 0;
-	if (!carg->parsed && carg->full_body && carg->full_body->l && carg->parser_handler)
+	if (!carg->parsed && carg->full_body && carg->full_body->l)
 		alligator_multiparser(carg->full_body->s, carg->full_body->l, carg->parser_handler, NULL, carg);
 	else
 		carglog(carg, L_DEBUG, "process exit parse skipped key=%s parser=%s (already parsed)\n",
