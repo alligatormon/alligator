@@ -738,7 +738,7 @@ void get_vmap_info(char *filename, char *pid, char *exName, uint64_t max_map_cou
 	uint64_t vmap_count = count_file_lines(filename);
 
 	if (!vmap_count)
-		carglog(ac->system_carg, L_ERROR, "%s not found vmaps for process from file: \n", __FUNCTION__, filename);
+		carglog(ac->system_carg, L_DEBUG, "%s not found vmaps for process from file: '%s'\n", __FUNCTION__, filename);
 	else
 		carglog(ac->system_carg, L_DEBUG, "%s found %"u64" vmaps from '%s'\n", __FUNCTION__, vmap_count, filename);
 
