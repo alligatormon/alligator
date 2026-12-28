@@ -2068,6 +2068,8 @@ void test_selector_string_and_file_helpers()
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, getkvfile_str(missing, out, 32));
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, get_file_content(missing, 0) != NULL);
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, get_any_file_size(missing));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, (int)get_file_size(missing));
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, (int)get_file_atime(missing));
 
     err = 0;
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, getkvfile_ext(missing, &err));

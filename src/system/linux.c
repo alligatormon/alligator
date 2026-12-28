@@ -807,6 +807,8 @@ void get_nofile_stat()
 	}
 }
 
+#define DISKSTATS_SECTOR_BYTES 512
+
 void get_disk_io_stat()
 {
 	carglog(ac->system_carg, L_TRACE, "system scrape metrics: disk: io_stat\n");
@@ -846,15 +848,12 @@ void get_disk_io_stat()
 		if (j<10)
 			continue;
 
-		char bldevname[UCHAR_MAX];
-		snprintf(bldevname, UCHAR_MAX, "%s/block/%s/queue/hw_sector_size", ac->system_sysfs, devname);
-		int64_t sectorsize = getkvfile(bldevname);
-
-		int64_t read_bytes = stat[5] * sectorsize;
-		int64_t write_bytes = stat[9] * sectorsize;
 		int64_t io_w = stat[7];
 		int64_t io_r = stat[3];
 		int64_t disk_busy = stat[12]/1000;
+		int64_t read_bytes = stat[5] * DISKSTATS_SECTOR_BYTES;
+		int64_t write_bytes = stat[9] * DISKSTATS_SECTOR_BYTES;
+
 		metric_add_labels2("disk_io_transfers_total", &io_r, DATATYPE_INT, ac->system_carg, "dev", devname, "op", "read");
 		metric_add_labels2("disk_io_transfers_total", &io_w, DATATYPE_INT, ac->system_carg, "dev", devname, "op", "write");
 		metric_add_labels2("disk_io_bytes_total", &read_bytes, DATATYPE_INT, ac->system_carg, "dev", devname, "op", "read");
@@ -1799,6 +1798,91 @@ thermal_class:
 	get_raspberrypi_throttled();
 }
 
+static void linux_cpufreq_emit_dir(const char *dir, const char *cpu)
+{
+	static const struct {
+		const char *file;
+		const char *type;
+	} freqs[] = {
+		{ "scaling_cur_freq", "scaling_cur" },
+		{ "scaling_min_freq", "scaling_min" },
+		{ "scaling_max_freq", "scaling_max" },
+		{ "cpuinfo_max_freq", "cpuinfo_max" },
+	};
+	size_t i;
+
+	if (!dir || !cpu)
+		return;
+	for (i = 0; i < sizeof(freqs) / sizeof(freqs[0]); ++i) {
+		char fpath[768];
+		uint8_t err = 0;
+		int64_t khz;
+
+		snprintf(fpath, sizeof(fpath), "%s/%s", dir, freqs[i].file);
+		khz = getkvfile_ext(fpath, &err);
+		if (err || khz <= 0)
+			continue;
+		{
+			double hz = (double)khz * 1000.0;
+			metric_add_labels2("cpu_frequency_hertz", &hz, DATATYPE_DOUBLE, ac->system_carg,
+				"cpu", (char *)cpu, "type", (char *)freqs[i].type);
+		}
+	}
+}
+
+static int linux_cpu_has_cpufreq(const char *cpudir, const char *cpu)
+{
+	char fpath[768];
+	uint8_t err = 0;
+
+	snprintf(fpath, sizeof(fpath), "%s/cpu%s/cpufreq/scaling_cur_freq", cpudir, cpu);
+	getkvfile_ext(fpath, &err);
+	if (!err)
+		return 1;
+	snprintf(fpath, sizeof(fpath), "%s/cpu%s/cpufreq/cpuinfo_max_freq", cpudir, cpu);
+	getkvfile_ext(fpath, &err);
+	return !err;
+}
+
+static void linux_cpufreq_policy_cpus(const char *list, const char *policydir, const char *cpudir)
+{
+	const char *p = list;
+
+	if (!list || !policydir || !cpudir)
+		return;
+	while (*p) {
+		char cpu[16];
+		unsigned long start;
+		unsigned long end;
+		char *next;
+
+		while (*p == ' ' || *p == '\t' || *p == ',')
+			++p;
+		if (!*p)
+			break;
+		start = strtoul(p, &next, 10);
+		if (next == p)
+			break;
+		end = start;
+		p = next;
+		if (*p == '-') {
+			++p;
+			end = strtoul(p, &next, 10);
+			if (next == p)
+				break;
+			p = next;
+		}
+		if (end < start)
+			end = start;
+		for (; start <= end; ++start) {
+			snprintf(cpu, sizeof(cpu), "%lu", start);
+			if (linux_cpu_has_cpufreq(cpudir, cpu))
+				continue;
+			linux_cpufreq_emit_dir(policydir, cpu);
+		}
+	}
+}
+
 void get_linux_cpufreq(void)
 {
 	char cpudir[512];
@@ -1814,24 +1898,8 @@ void get_linux_cpufreq(void)
 		char cpu[16];
 		strlcpy(cpu, ent->d_name + 3, sizeof(cpu));
 		char fpath[768];
-		struct {
-			char *file;
-			char *type;
-		} freqs[] = {
-			{ "cpufreq/scaling_cur_freq", "scaling_cur" },
-			{ "cpufreq/scaling_min_freq", "scaling_min" },
-			{ "cpufreq/scaling_max_freq", "scaling_max" },
-			{ "cpufreq/cpuinfo_max_freq", "cpuinfo_max" },
-		};
-		for (size_t i = 0; i < sizeof(freqs) / sizeof(freqs[0]); ++i) {
-			snprintf(fpath, sizeof(fpath), "%s/%s/%s", cpudir, ent->d_name, freqs[i].file);
-			int64_t khz = getkvfile(fpath);
-			if (khz < 0)
-				continue;
-			double hz = (double)khz * 1000.0;
-			metric_add_labels2("cpu_frequency_hertz", &hz, DATATYPE_DOUBLE, ac->system_carg,
-				"cpu", cpu, "type", freqs[i].type);
-		}
+		snprintf(fpath, sizeof(fpath), "%s/%s/cpufreq", cpudir, ent->d_name);
+		linux_cpufreq_emit_dir(fpath, cpu);
 		snprintf(fpath, sizeof(fpath), "%s/%s/thermal_throttle/core_throttle_count", cpudir, ent->d_name);
 		{
 			uint8_t err = 0;
@@ -1850,6 +1918,34 @@ void get_linux_cpufreq(void)
 		}
 	}
 	closedir(dp);
+
+	{
+		char policydir[640];
+		DIR *pdp;
+
+		snprintf(policydir, sizeof(policydir), "%s/cpufreq", cpudir);
+		pdp = opendir(policydir);
+		if (pdp) {
+			struct dirent *pol;
+			while ((pol = readdir(pdp))) {
+				char path[768];
+				char related[128];
+				char freqdir[768];
+
+				if (strncmp(pol->d_name, "policy", 6))
+					continue;
+				snprintf(freqdir, sizeof(freqdir), "%s/%s", policydir, pol->d_name);
+				snprintf(path, sizeof(path), "%s/related_cpus", freqdir);
+				if (getkvfile_str(path, related, sizeof(related)) <= 0) {
+					snprintf(path, sizeof(path), "%s/affected_cpus", freqdir);
+					if (getkvfile_str(path, related, sizeof(related)) <= 0)
+						continue;
+				}
+				linux_cpufreq_policy_cpus(related, freqdir, cpudir);
+			}
+			closedir(pdp);
+		}
+	}
 }
 
 void get_smart_info()

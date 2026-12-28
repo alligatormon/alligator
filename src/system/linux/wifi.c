@@ -81,6 +81,11 @@ enum {
 	NL80211_BSS_STATUS_IBSS_JOINED_LOCAL = 2,
 };
 
+enum {
+	NL80211_IFTYPE_AP_LOCAL = 3,
+	NL80211_IFTYPE_AP_VLAN_LOCAL = 4,
+};
+
 #define WIFI_NL_BUF 32768
 #define WIFI_MAX_IFACE 64
 #define WIFI_MAX_STATION 256
@@ -89,6 +94,9 @@ typedef struct wifi_iface {
 	char ifname[IFNAMSIZ];
 	uint32_t ifindex;
 	uint32_t freq_mhz;
+	uint32_t iftype;
+	unsigned char mac[6];
+	int have_mac;
 } wifi_iface;
 
 static const char *nla_data_c(const struct nlattr *a)
@@ -154,6 +162,34 @@ static const char *wifi_bss_mode(uint32_t status)
 	}
 }
 
+static int wifi_iftype_is_ap(uint32_t iftype)
+{
+	return iftype == NL80211_IFTYPE_AP_LOCAL || iftype == NL80211_IFTYPE_AP_VLAN_LOCAL;
+}
+
+int wifi_scan_bss_should_emit(int have_bss_status, uint32_t bss_status, uint32_t iftype,
+	int have_if_mac, const unsigned char if_mac[6],
+	int have_bss_mac, const unsigned char bss_mac[6], const char **mode_out)
+{
+	if (!mode_out)
+		return 0;
+	*mode_out = NULL;
+	if (!have_bss_mac)
+		return 0;
+	if (have_bss_status) {
+		*mode_out = wifi_bss_mode(bss_status);
+		return 1;
+	}
+	if (!have_if_mac || !if_mac)
+		return 0;
+	if (!wifi_iftype_is_ap(iftype))
+		return 0;
+	if (memcmp(if_mac, bss_mac, 6) != 0)
+		return 0;
+	*mode_out = "unknown";
+	return 1;
+}
+
 static uint64_t wifi_bitrate_bps(uint32_t units_100k)
 {
 	return (uint64_t)units_100k * 100000ULL;
@@ -164,7 +200,9 @@ static void wifi_emit_interface(const char *ifname, uint32_t freq_mhz)
 	uint64_t hz;
 	char *iface;
 
-	if (!ifname || !ifname[0] || !freq_mhz)
+	if (!ifname || !ifname[0])
+		return;
+	if (!freq_mhz)
 		return;
 	iface = (char *)ifname;
 	hz = (uint64_t)freq_mhz * 1000000ULL;
@@ -387,6 +425,46 @@ static void wifi_ssid_from_ies(const char *ie, int ielen, char *ssid, size_t ssi
 	}
 }
 
+int wifi_genl_parse_family(const void *buf, size_t len)
+{
+	const struct nlmsghdr *nh;
+	int left;
+	int family = 0;
+
+	if (!buf || len < sizeof(struct nlmsghdr))
+		return -1;
+	nh = (const struct nlmsghdr *)buf;
+	left = (int)len;
+	for (; NLMSG_OK(nh, (unsigned)left); nh = NLMSG_NEXT(nh, left)) {
+		if (nh->nlmsg_type == NLMSG_ERROR) {
+			const struct nlmsgerr *err = (const struct nlmsgerr *)NLMSG_DATA(nh);
+			if (!err || err->error)
+				return -1;
+			continue;
+		}
+		if (nh->nlmsg_type == NLMSG_DONE)
+			break;
+		if (NLMSG_PAYLOAD(nh, 0) < GENL_HDRLEN)
+			continue;
+		{
+			const struct genlmsghdr *gh = (const struct genlmsghdr *)NLMSG_DATA(nh);
+			const char *attr = (const char *)gh + GENL_HDRLEN;
+			int alen = (int)(NLMSG_PAYLOAD(nh, 0) - GENL_HDRLEN);
+
+			while (alen >= (int)NLA_HDRLEN) {
+				const struct nlattr *a = (const struct nlattr *)attr;
+				if (a->nla_len < NLA_HDRLEN || a->nla_len > alen)
+					break;
+				if (nla_type_id(a) == CTRL_ATTR_FAMILY_ID && nla_payload_len(a) >= (int)sizeof(uint16_t))
+					family = *(const uint16_t *)nla_data_c(a);
+				attr += NLA_ALIGN(a->nla_len);
+				alen -= NLA_ALIGN(a->nla_len);
+			}
+		}
+	}
+	return family > 0 ? family : 0;
+}
+
 static int wifi_genl_family(int fd)
 {
 	struct {
@@ -395,14 +473,9 @@ static int wifi_genl_family(int fd)
 		char payload[256];
 	} req;
 	char buf[4096];
-	ssize_t n;
-	struct nlmsghdr *nh;
-	struct genlmsghdr *gh;
-	char *attr;
-	int alen;
-	int family = -1;
 	struct nlattr *na;
 	size_t namelen;
+	int tries;
 
 	memset(&req, 0, sizeof(req));
 	req.n.nlmsg_len = NLMSG_LENGTH(GENL_HDRLEN);
@@ -419,28 +492,30 @@ static int wifi_genl_family(int fd)
 	memcpy((char *)na + NLA_HDRLEN, NL80211_GENL_NAME, namelen);
 	req.n.nlmsg_len += NLMSG_ALIGN(na->nla_len);
 
-	if (send(fd, &req, req.n.nlmsg_len, 0) < 0)
+	if (send(fd, &req, req.n.nlmsg_len, 0) < 0) {
+		carglog(ac->system_carg, L_DEBUG, "wifi genl family send: %s\n", strerror(errno));
 		return -1;
-
-	n = recv(fd, buf, sizeof(buf), 0);
-	if (n <= 0)
-		return -1;
-	nh = (struct nlmsghdr *)buf;
-	if (!NLMSG_OK(nh, (unsigned)n) || nh->nlmsg_type == NLMSG_ERROR)
-		return -1;
-	gh = NLMSG_DATA(nh);
-	attr = (char *)gh + GENL_HDRLEN;
-	alen = (int)(NLMSG_PAYLOAD(nh, 0) - GENL_HDRLEN);
-	while (alen >= (int)NLA_HDRLEN) {
-		struct nlattr *a = (struct nlattr *)attr;
-		if (a->nla_len < NLA_HDRLEN || a->nla_len > alen)
-			break;
-		if (nla_type_id(a) == CTRL_ATTR_FAMILY_ID && nla_payload_len(a) >= (int)sizeof(uint16_t))
-			family = *(uint16_t *)nla_data_c(a);
-		attr += NLA_ALIGN(a->nla_len);
-		alen -= NLA_ALIGN(a->nla_len);
 	}
-	return family;
+
+	for (tries = 0; tries < 8; ++tries) {
+		ssize_t n = recv(fd, buf, sizeof(buf), 0);
+		int family;
+
+		if (n <= 0) {
+			carglog(ac->system_carg, L_DEBUG, "wifi genl family recv: %s\n",
+				n < 0 ? strerror(errno) : "eof");
+			return -1;
+		}
+		family = wifi_genl_parse_family(buf, (size_t)n);
+		if (family < 0) {
+			carglog(ac->system_carg, L_DEBUG, "wifi genl family reply error\n");
+			return -1;
+		}
+		if (family > 0)
+			return family;
+	}
+	carglog(ac->system_carg, L_DEBUG, "wifi genl family id missing\n");
+	return -1;
 }
 
 static int wifi_nl_dump(int fd, int family, uint8_t cmd, uint32_t ifindex,
@@ -470,8 +545,10 @@ static int wifi_nl_dump(int fd, int family, uint8_t cmd, uint32_t ifindex,
 			return -1;
 		req.n.nlmsg_len += (int)(pp - req.payload);
 	}
-	if (send(fd, &req, req.n.nlmsg_len, 0) < 0)
+	if (send(fd, &req, req.n.nlmsg_len, 0) < 0) {
+		carglog(ac->system_carg, L_DEBUG, "wifi nl dump send cmd %u: %s\n", cmd, strerror(errno));
 		return -1;
+	}
 
 	for (;;) {
 		ssize_t n = recv(fd, buf, sizeof(buf), 0);
@@ -479,8 +556,11 @@ static int wifi_nl_dump(int fd, int family, uint8_t cmd, uint32_t ifindex,
 		int len;
 		int got_done = 0;
 
-		if (n <= 0)
+		if (n <= 0) {
+			carglog(ac->system_carg, L_DEBUG, "wifi nl dump recv cmd %u: %s\n", cmd,
+				n < 0 ? strerror(errno) : "eof");
 			return -1;
+		}
 		nh = (struct nlmsghdr *)buf;
 		len = (int)n;
 		for (; NLMSG_OK(nh, (unsigned)len); nh = NLMSG_NEXT(nh, len)) {
@@ -490,10 +570,13 @@ static int wifi_nl_dump(int fd, int family, uint8_t cmd, uint32_t ifindex,
 			}
 			if (nh->nlmsg_type == NLMSG_ERROR) {
 				struct nlmsgerr *err = NLMSG_DATA(nh);
-				if (err && err->error)
+				if (err && err->error) {
+					int level = (err->error == -EPERM || err->error == -EACCES) ? L_WARN : L_DEBUG;
+					carglog(ac->system_carg, level, "wifi nl dump cmd %u: %s\n",
+						cmd, strerror(-err->error));
 					return -1;
-				got_done = 1;
-				break;
+				}
+				continue;
 			}
 			if (on_msg)
 				on_msg(nh, arg);
@@ -525,7 +608,12 @@ static void wifi_parse_interface_msg(struct nlmsghdr *nh, void *arg)
 			wifi_copy_nla_str(a, cur.ifname, sizeof(cur.ifname));
 		else if (t == NL80211_ATTR_IFINDEX_LOCAL)
 			cur.ifindex = wifi_nla_u32(a);
-		else if (t == NL80211_ATTR_WIPHY_FREQ_LOCAL)
+		else if (t == NL80211_ATTR_IFTYPE_LOCAL)
+			cur.iftype = wifi_nla_u32(a);
+		else if (t == NL80211_ATTR_MAC_LOCAL && nla_payload_len(a) >= 6) {
+			memcpy(cur.mac, nla_data_c(a), 6);
+			cur.have_mac = 1;
+		} else if (t == NL80211_ATTR_WIPHY_FREQ_LOCAL)
 			cur.freq_mhz = wifi_nla_u32(a);
 		attr += NLA_ALIGN(a->nla_len);
 		alen -= NLA_ALIGN(a->nla_len);
@@ -659,16 +747,24 @@ static void wifi_parse_station_msg(struct nlmsghdr *nh, void *arg)
 
 static void wifi_parse_scan_msg(struct nlmsghdr *nh, void *arg)
 {
-	const char *ifname = arg;
+	wifi_iface *iface = arg;
+	const char *ifname;
 	struct genlmsghdr *gh = NLMSG_DATA(nh);
 	char *attr = (char *)gh + GENL_HDRLEN;
 	int alen = (int)(NLMSG_PAYLOAD(nh, 0) - GENL_HDRLEN);
 	char ssid[128] = "";
 	char bssid[18] = "";
+	unsigned char bss_mac[6];
+	int have_bss_mac = 0;
 	uint32_t status = 0;
 	int have_status = 0;
 	char *bss = NULL;
 	int bss_len = 0;
+	const char *mode;
+
+	if (!iface || !iface->ifname[0])
+		return;
+	ifname = iface->ifname;
 
 	while (alen >= (int)NLA_HDRLEN) {
 		struct nlattr *a = (struct nlattr *)attr;
@@ -695,8 +791,11 @@ static void wifi_parse_scan_msg(struct nlmsghdr *nh, void *arg)
 		if (a->nla_len < NLA_HDRLEN || a->nla_len > bss_len)
 			break;
 		t = nla_type_id(a);
-		if (t == NL80211_BSS_BSSID_LOCAL && nla_payload_len(a) >= 6)
-			wifi_mac_str((const unsigned char *)nla_data_c(a), bssid);
+		if (t == NL80211_BSS_BSSID_LOCAL && nla_payload_len(a) >= 6) {
+			memcpy(bss_mac, nla_data_c(a), 6);
+			have_bss_mac = 1;
+			wifi_mac_str(bss_mac, bssid);
+		}
 		else if (t == NL80211_BSS_STATUS_LOCAL) {
 			status = wifi_nla_u32(a);
 			have_status = 1;
@@ -705,10 +804,13 @@ static void wifi_parse_scan_msg(struct nlmsghdr *nh, void *arg)
 		bss += NLA_ALIGN(a->nla_len);
 		bss_len -= NLA_ALIGN(a->nla_len);
 	}
-	if (!have_status || !bssid[0])
+	if (!bssid[0])
+		return;
+	if (!wifi_scan_bss_should_emit(have_status, status, iface->iftype, iface->have_mac, iface->mac,
+			have_bss_mac, bss_mac, &mode))
 		return;
 	wifi_sanitize_ssid(ssid);
-	wifi_emit_bss(ifname, bssid, ssid, wifi_bss_mode(status));
+	wifi_emit_bss(ifname, bssid, ssid, mode);
 }
 
 static void wifi_netlink_scrape(void)
@@ -724,24 +826,39 @@ static void wifi_netlink_scrape(void)
 			carglog(ac->system_carg, L_DEBUG, "wifi netlink socket: %s\n", strerror(errno));
 		return;
 	}
+	{
+		struct sockaddr_nl addr;
+
+		memset(&addr, 0, sizeof(addr));
+		addr.nl_family = AF_NETLINK;
+		if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+			carglog(ac->system_carg, L_DEBUG, "wifi netlink bind: %s\n", strerror(errno));
+			close(fd);
+			return;
+		}
+	}
 	family = wifi_genl_family(fd);
 	if (family < 0) {
+		carglog(ac->system_carg, L_DEBUG, "wifi nl80211 family unavailable\n");
 		close(fd);
 		return;
 	}
 
 	memset(ifaces, 0, sizeof(ifaces));
-	wifi_nl_dump(fd, family, NL80211_CMD_GET_INTERFACE_LOCAL, 0, wifi_parse_interface_msg, ifaces);
+	if (wifi_nl_dump(fd, family, NL80211_CMD_GET_INTERFACE_LOCAL, 0, wifi_parse_interface_msg, ifaces) < 0)
+		carglog(ac->system_carg, L_DEBUG, "wifi GET_INTERFACE dump failed\n");
 
 	for (i = 0; i < WIFI_MAX_IFACE && ifaces[i].ifindex; ++i) {
 		wifi_sta_ctx ctx;
 
 		ctx.ifname = ifaces[i].ifname;
 		ctx.count = 0;
-		wifi_nl_dump(fd, family, NL80211_CMD_GET_STATION_LOCAL, ifaces[i].ifindex,
-			wifi_parse_station_msg, &ctx);
-		wifi_nl_dump(fd, family, NL80211_CMD_GET_SCAN_LOCAL, ifaces[i].ifindex,
-			wifi_parse_scan_msg, (void *)ifaces[i].ifname);
+		if (wifi_nl_dump(fd, family, NL80211_CMD_GET_STATION_LOCAL, ifaces[i].ifindex,
+			wifi_parse_station_msg, &ctx) < 0)
+			carglog(ac->system_carg, L_DEBUG, "wifi GET_STATION dump failed for %s\n", ifaces[i].ifname);
+		if (wifi_nl_dump(fd, family, NL80211_CMD_GET_SCAN_LOCAL, ifaces[i].ifindex,
+			wifi_parse_scan_msg, &ifaces[i]) < 0)
+			carglog(ac->system_carg, L_DEBUG, "wifi GET_SCAN dump failed for %s\n", ifaces[i].ifname);
 	}
 	close(fd);
 }

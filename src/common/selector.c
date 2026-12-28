@@ -22,8 +22,10 @@
 
 size_t get_file_size(const char *filename)
 {
-	struct stat st;
-	stat(filename, &st);
+	struct stat st = {0};
+
+	if (!filename || stat(filename, &st) != 0)
+		return 0;
 	return st.st_size;
 }
 
@@ -68,7 +70,9 @@ uint64_t count_file_lines(char *filename) {
 uint64_t get_file_atime(char *filename)
 {
 	struct stat st = {0};
-	stat(filename, &st);
+
+	if (!filename || stat(filename, &st) != 0)
+		return 0;
 	return st.st_atime;
 }
 

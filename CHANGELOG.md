@@ -1,5 +1,17 @@
 Changelog
 
+## 3.4.2
+
+- **system / NVMe SMART:** the controller SMART/Health log is read from `/dev/nvmeX` with NSID `0xffffffff` (fallback `0`) and exported as `disk=nvmeX` `nsid=0`. Per-namespace SMART runs only when Identify Controller LPA bit 0 is set, and keeps `disk=nvmeXnY`. ioctl `< 0` is logged as errno; a positive return is the NVMe status. Temperature `0` K is skipped. See `doc/system.md`.
+
+- **system / disk I/O:** `disk_io_bytes_total` multiplies `/proc/diskstats` sector counters by 512 (kernel standard 512-byte sectors), including partitions. Does not use `hw_sector_size`.
+
+- **system / cpufreq:** missing cpufreq sysfs files are skipped instead of exporting `cpu_frequency_hertz` `0`. If `cpuN/cpufreq` is absent, `cpufreq/policy*` is mapped with `related_cpus` / `affected_cpus`.
+
+- **system / files:** `get_file_size()` and `get_file_atime()` return `0` when `stat` fails, so a missing `/var/log/btmp` no longer exports garbage `btmp_file_size_bytes`.
+
+- **system / wifi:** nl80211 Generic Netlink skips ACK, binds the socket, and logs dump failures. An interface is kept when frequency is unknown. `GET_SCAN` neighbor BSS entries without `NL80211_BSS_STATUS` are not exported; a status-less BSS is exported as `wifi_station_info` only when it is the local AP BSSID (`iftype` AP/AP_VLAN and BSSID matches interface MAC). Associated client/ad-hoc BSS entries keep `mode=client` / `ad-hoc` from BSS status.
+
 ## 3.4.1
 
 - **exec / prometheus_metrics:** `prometheus_metrics` and `process` register a NULL parser handler, and `alligator_multiparser` then uses the default OpenMetrics parser. Since 1.14.205 (`1762bd6`, 2026-06-18) a normal `exec://` exit parsed stdout only when `parser_handler` was set. A script that printed Prometheus text and exited 0 still exported `alligator_process_exit_status`, and its series never appeared. The timeout path still parsed stdout that had already been printed. Stdout EOF and a normal process exit now parse that body again when the handler is NULL. See `doc/parsers/prometheus_metrics.md`.

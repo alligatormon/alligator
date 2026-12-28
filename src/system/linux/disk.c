@@ -1,5 +1,12 @@
 #ifdef __linux__
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <linux/nvme_ioctl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
 #include "common/selector.h"
@@ -8,14 +15,18 @@
 #include "system/linux/disk.h"
 extern aconf *ac;
 
-uint64_t nvme_kelvin_to_celsius(uint64_t kelvin)
+#define NVME_NSID_BROADCAST 0xffffffffu
+#define SMART_LEN 512
+
+static void nvme_log_ioctl(const char *fn, const char *dev, int ret, int level)
 {
-	if (kelvin >= 273)
-		return kelvin - 273;
-	return kelvin;
+	if (ret < 0)
+		carglog(ac->system_carg, level, "%s path ioctl error: %s: %s\n", fn, dev, strerror(errno));
+	else
+		carglog(ac->system_carg, level, "%s path ioctl error: %s: nvme status 0x%x\n", fn, dev, ret);
 }
 
-uint64_t nvme_ioctl_stat(char *dev, char *controller, char *disk) {
+uint64_t nvme_ioctl_stat(char *dev, char *controller, char *disk, uint8_t *lpa) {
 	int fd = open(dev, O_RDWR);
 	if (fd < 0) {
 	    carglog(ac->system_carg, L_ERROR, "%s path open error: %s: %s\n", __FUNCTION__, dev, strerror(errno));
@@ -33,9 +44,12 @@ uint64_t nvme_ioctl_stat(char *dev, char *controller, char *disk) {
 	int ret = ioctl(fd, NVME_IOCTL_ADMIN_CMD, &mib);
 	close(fd);
 	if (ret) {
-	    carglog(ac->system_carg, L_ERROR, "%s path ioctl error: %s: %s\n", __FUNCTION__, dev, strerror(errno));
+		nvme_log_ioctl(__FUNCTION__, dev, ret, L_ERROR);
 		return 0;
 	}
+
+	if (lpa)
+		*lpa = (uint8_t)buf[261];
 
 	uint64_t val = 1;
 	char serial[21];
@@ -69,110 +83,55 @@ uint64_t nvme_ioctl_stat(char *dev, char *controller, char *disk) {
 	return 1;
 }
 
-#define SMART_LEN 512
-
-int nvme_smart_get(char *dev, char *controller, char *disk) {
-	int fd;
-	fd = open(dev, O_RDONLY);
-	if (fd < 0) {
-	    carglog(ac->system_carg, L_ERROR, "%s path open error: %s: %s\n", __FUNCTION__, dev, strerror(errno));
-		return 0;
-	}
-	int nsid_id = ioctl(fd, NVME_IOCTL_ID);
-	char nsid[6];
-	snprintf(nsid, 5, "%d", nsid_id);
-
-	char data[SMART_LEN];
-	for (register int i=0; i<SMART_LEN; data[i++] = 0);
+static int nvme_smart_ioctl(int fd, uint32_t nsid, char *data)
+{
 	struct nvme_admin_cmd cmd = {
 		.opcode = 0x02,
-		//.nsid = 0xffffffff,
-		.nsid = nsid_id,
+		.nsid = nsid,
 		.addr = (__u64)data,
 		.data_len = SMART_LEN,
 		.cdw10 = 0x007F0002,
 	};
 
+	memset(data, 0, SMART_LEN);
+	return ioctl(fd, NVME_IOCTL_ADMIN_CMD, &cmd);
+}
+
+int nvme_smart_get(char *dev, char *controller, char *disk, uint32_t nsid, int nsid_label, int level) {
+	int fd;
 	int ret;
-	ret= ioctl(fd, NVME_IOCTL_ADMIN_CMD, &cmd);
-	close(fd);
-	if (ret) {
-	    carglog(ac->system_carg, L_ERROR, "%s path ioctl error: %s: %s\n", __FUNCTION__, dev, strerror(errno));
+	char data[SMART_LEN];
+	char nsid_str[16];
+
+	fd = open(dev, O_RDWR);
+	if (fd < 0) {
+	    carglog(ac->system_carg, level, "%s path open error: %s: %s\n", __FUNCTION__, dev, strerror(errno));
 		return 0;
 	}
 
-	//if (data[0] & 0x1) // spare space has fallen below the threshold
-	//if (data[0]&0x2) temperaturehas exceed a critical threshold
-	//if (data[0]&0x4) // device reliability has been degraded
-	//if (data[0]&0x8) volatile memory backup device has failed
-
-	uint64_t temperature = to_uint16(data+1) - 273;
-	metric_add_labels4("nvme_temperature_celsius", &temperature, DATATYPE_UINT, ac->system_carg, "disk", disk, "controller", controller, "nsid", nsid, "sensor", "composite");
-
-	uint64_t spare_avail_pct = data[3];
-	metric_add_labels3("nvme_spare_available_percent", &spare_avail_pct, DATATYPE_UINT, ac->system_carg, "disk", disk, "controller", controller, "nsid", nsid);
-
-	uint64_t spare_thresh_pct = data[4];
-	metric_add_labels3("nvme_spare_threshold_percent", &spare_thresh_pct, DATATYPE_UINT, ac->system_carg, "disk", disk, "controller", controller, "nsid", nsid);
-
-	uint64_t wear_pct = data[5];
-	metric_add_labels3("nvme_lifetime_wear_percent", &wear_pct, DATATYPE_UINT, ac->system_carg, "disk", disk, "controller", controller, "nsid", nsid);
-
-	uint64_t status_crit_endurance_group = data[6];
-	metric_add_labels3("nvme_failing_endurance_group", &status_crit_endurance_group, DATATYPE_UINT, ac->system_carg, "disk", disk, "controller", controller, "nsid", nsid);
-
-	uint64_t data_read = to_uint64(data+32) * 1000 * 512;
-	metric_add_labels4("nvme_data_transferred_bytes_total", &data_read, DATATYPE_UINT, ac->system_carg, "disk", disk, "controller", controller, "nsid", nsid, "dir", "read");
-
-	uint64_t data_written = to_uint64(data+48) * 1000 * 512;
-	metric_add_labels4("nvme_data_transferred_bytes_total", &data_written, DATATYPE_UINT, ac->system_carg, "disk", disk, "controller", controller, "nsid", nsid, "dir", "write");
-
-	uint64_t cmds_read = to_uint64(data+64);
-	metric_add_labels4("nvme_commands_total", &cmds_read, DATATYPE_UINT, ac->system_carg, "disk", disk, "controller", controller, "nsid", nsid, "dir", "read");
-
-	uint64_t cmds_write = to_uint64(data+80);
-	metric_add_labels4("nvme_commands_total", &cmds_write, DATATYPE_UINT, ac->system_carg, "disk", disk, "controller", controller, "nsid", nsid, "dir", "write");
-
-	uint64_t controller_busy_time = to_uint64(data+96) * 60;
-	metric_add_labels3("nvme_controller_busy_seconds_total", &controller_busy_time, DATATYPE_UINT, ac->system_carg, "disk", disk, "controller", controller, "nsid", nsid);
-
-	uint64_t power_cycles = to_uint64(data+112);
-	metric_add_labels3("nvme_power_cycles_total", &power_cycles, DATATYPE_UINT, ac->system_carg, "disk", disk, "controller", controller, "nsid", nsid);
-
-	uint64_t power_on_seconds = to_uint64(data+128) * 3600;
-	metric_add_labels3("nvme_power_on_seconds_total", &power_on_seconds, DATATYPE_UINT, ac->system_carg, "disk", disk, "controller", controller, "nsid", nsid);
-
-	uint64_t power_cycles_unsafe = to_uint64(data+144);
-	metric_add_labels3("nvme_power_cycles_unsafe_total", &power_cycles_unsafe, DATATYPE_UINT, ac->system_carg, "disk", disk, "controller", controller, "nsid", nsid);
-
-	uint64_t data_errors = to_uint64(data+160);
-	metric_add_labels4("nvme_errors_total", &data_errors, DATATYPE_UINT, ac->system_carg, "disk", disk, "controller", controller, "nsid", nsid, "kind", "data");
-
-	uint64_t total_errors = to_uint64(data+176);
-	metric_add_labels4("nvme_errors_total", &total_errors, DATATYPE_UINT, ac->system_carg, "disk", disk, "controller", controller, "nsid", nsid, "kind", "total");
-
-	uint64_t temp_warn_time = (uint64_t)to_uint32(data+192) * 60;
-	metric_add_labels4("nvme_temperature_over_threshold_seconds_total", &temp_warn_time, DATATYPE_UINT, ac->system_carg, "disk", disk, "controller", controller, "nsid", nsid, "kind", "warning");
-
-	uint64_t temp_crit_time = (uint64_t)to_uint32(data+196) * 60;
-	metric_add_labels4("nvme_temperature_over_threshold_seconds_total", &temp_crit_time, DATATYPE_UINT, ac->system_carg, "disk", disk, "controller", controller, "nsid", nsid, "kind", "critical");
-
-	uint64_t temps[8];
-	memset(&temps, 0, sizeof(temps));
-	for (uint8_t i = 0, j = 200; i < 8 && j < 216; ++i) {
-		char sensor[2];
-		snprintf(sensor, 2, "%hhu", i);
-		temps[i] = to_uint16(data+j);
-		if (!temps[i])
-			break;
-
-		temps[i] -= 273;
-		metric_add_labels4("nvme_temperature_celsius", &temps[i], DATATYPE_UINT, ac->system_carg, "disk", disk, "controller", controller, "nsid", nsid, "sensor", sensor);
-
-		j += 2;
+	if (nsid_label < 0) {
+		int nsid_id = ioctl(fd, NVME_IOCTL_ID);
+		if (nsid_id < 0) {
+			close(fd);
+			carglog(ac->system_carg, level, "%s path ioctl error: %s: %s\n", __FUNCTION__, dev, strerror(errno));
+			return 0;
+		}
+		nsid = (uint32_t)nsid_id;
+		nsid_label = nsid_id;
 	}
 
-	return 0;
+	ret = nvme_smart_ioctl(fd, nsid, data);
+	if (ret && nsid == NVME_NSID_BROADCAST)
+		ret = nvme_smart_ioctl(fd, 0, data);
+	close(fd);
+	if (ret) {
+		nvme_log_ioctl(__FUNCTION__, dev, ret, level);
+		return 0;
+	}
+
+	snprintf(nsid_str, sizeof(nsid_str), "%d", nsid_label);
+	nvme_smart_emit(data, SMART_LEN, controller, disk, nsid_str);
+	return 1;
 }
 
 uint64_t nvme_info()
@@ -207,16 +166,23 @@ uint64_t nvme_info()
 			continue;
 
 		carglog(ac->system_carg, L_TRACE, "nvme scrape controller: %s from dev %s\n", controller->d_name, controllerpath);
-		disk_num += nvme_ioctl_stat(controllerpath, controller->d_name, controller->d_name);
-		while((disk = readdir(dir_disk)))
 		{
-			if ( strncmp(disk->d_name, controller->d_name, strlen(controller->d_name)) )
-				continue;
+			uint8_t lpa = 0;
 
-			char diskpath[2048];
-			snprintf(diskpath, 2047, "%s/%s", "/dev", disk->d_name);
-			carglog(ac->system_carg, L_TRACE, "nvme scrape disk: %s from dev %s\n", disk->d_name, diskpath);
-			nvme_smart_get(diskpath, controller->d_name, disk->d_name);
+			disk_num += nvme_ioctl_stat(controllerpath, controller->d_name, controller->d_name, &lpa);
+			nvme_smart_get(controllerpath, controller->d_name, controller->d_name, NVME_NSID_BROADCAST, 0, L_ERROR);
+			while((disk = readdir(dir_disk)))
+			{
+				if ( strncmp(disk->d_name, controller->d_name, strlen(controller->d_name)) )
+					continue;
+				if (!(lpa & 0x1))
+					continue;
+
+				char diskpath[2048];
+				snprintf(diskpath, 2047, "%s/%s", "/dev", disk->d_name);
+				carglog(ac->system_carg, L_TRACE, "nvme scrape disk: %s from dev %s\n", disk->d_name, diskpath);
+				nvme_smart_get(diskpath, controller->d_name, disk->d_name, 0, -1, L_DEBUG);
+			}
 		}
 		closedir(dir_disk);
 	}

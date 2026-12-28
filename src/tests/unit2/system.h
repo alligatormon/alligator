@@ -5,6 +5,7 @@
 #include <libgen.h>
 #include <limits.h>
 #include <fcntl.h>
+#include <stdint.h>
 #include "system/common.h"
 #include "config/plain.h"
 #include "system/linux/perf_functions.h"
@@ -23,8 +24,11 @@
 #include "system/linux/dcb.h"
 #include "system/linux/host_misc.h"
 #include "system/linux/process.h"
-#include "system/linux/disk.h"
+#include "system/linux/wifi.h"
+#include <linux/genetlink.h>
+#include <linux/netlink.h>
 #endif
+#include "system/linux/disk.h"
 extern aconf *ac;
 void get_system_metrics();
 void system_fast_scrape();
@@ -1230,6 +1234,7 @@ static void test_device_tree_skipped_when_dmi_present(void)
 	rmdir(procdir);
 	rmdir(sysdir);
 }
+#endif
 
 static void test_nvme_kelvin_to_celsius(void)
 {
@@ -1237,6 +1242,122 @@ static void test_nvme_kelvin_to_celsius(void)
 	assert_equal_uint(__FILE__, __FUNCTION__, __LINE__, 0ULL, nvme_kelvin_to_celsius(273));
 	assert_equal_uint(__FILE__, __FUNCTION__, __LINE__, 0ULL, nvme_kelvin_to_celsius(0));
 	assert_equal_uint(__FILE__, __FUNCTION__, __LINE__, 272ULL, nvme_kelvin_to_celsius(272));
+}
+
+static void ut_put_le16(char *buf, size_t off, uint16_t v)
+{
+	buf[off] = (char)(v & 0xff);
+	buf[off + 1] = (char)((v >> 8) & 0xff);
+}
+
+static void ut_put_le64(char *buf, size_t off, uint64_t v)
+{
+	size_t i;
+	for (i = 0; i < 8; ++i)
+		buf[off + i] = (char)((v >> (8 * i)) & 0xff);
+}
+
+static void test_nvme_smart_emit(void)
+{
+	char data[512];
+
+	memset(data, 0, sizeof(data));
+	ut_put_le16(data, 1, 310);
+	data[3] = 100;
+	data[4] = 5;
+	data[5] = 0;
+	ut_put_le64(data, 32, 2);
+	ut_put_le64(data, 128, 1);
+	ut_put_le16(data, 200, 323);
+	nvme_smart_emit(data, sizeof(data), "nvme0", "nvme0", "0");
+	metric_test_run(CMP_EQUAL, "nvme_temperature_celsius{disk=\"nvme0\",controller=\"nvme0\",nsid=\"0\",sensor=\"composite\"}",
+		"nvme_temperature_celsius", 37);
+	metric_test_run(CMP_EQUAL, "nvme_spare_available_percent{disk=\"nvme0\",controller=\"nvme0\",nsid=\"0\"}",
+		"nvme_spare_available_percent", 100);
+	metric_test_run(CMP_EQUAL, "nvme_spare_threshold_percent{disk=\"nvme0\",controller=\"nvme0\",nsid=\"0\"}",
+		"nvme_spare_threshold_percent", 5);
+	metric_test_run(CMP_EQUAL, "nvme_lifetime_wear_percent{disk=\"nvme0\",controller=\"nvme0\",nsid=\"0\"}",
+		"nvme_lifetime_wear_percent", 0);
+	metric_test_run(CMP_EQUAL, "nvme_data_transferred_bytes_total{disk=\"nvme0\",controller=\"nvme0\",nsid=\"0\",dir=\"read\"}",
+		"nvme_data_transferred_bytes_total", 2 * 1000 * 512);
+	metric_test_run(CMP_EQUAL, "nvme_power_on_seconds_total{disk=\"nvme0\",controller=\"nvme0\",nsid=\"0\"}",
+		"nvme_power_on_seconds_total", 3600);
+	metric_test_run(CMP_EQUAL, "nvme_temperature_celsius{disk=\"nvme0\",controller=\"nvme0\",nsid=\"0\",sensor=\"0\"}",
+		"nvme_temperature_celsius", 50);
+
+	memset(data, 0, sizeof(data));
+	nvme_smart_emit(data, sizeof(data), "nvme9", "nvme9", "0");
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+		ut_metric_exists("nvme_temperature_celsius{disk=\"nvme9\",sensor=\"composite\"}", "nvme_temperature_celsius"));
+}
+
+#ifdef __linux__
+static size_t ut_nlmsg_put(char *buf, size_t off, size_t cap, uint16_t type, uint16_t flags,
+	const void *payload, size_t plen)
+{
+	struct nlmsghdr *nh;
+	size_t len = NLMSG_LENGTH(plen);
+	size_t aligned = NLMSG_ALIGN(len);
+
+	if (off + aligned > cap)
+		return off;
+	nh = (struct nlmsghdr *)(buf + off);
+	memset(nh, 0, aligned);
+	nh->nlmsg_len = (uint32_t)len;
+	nh->nlmsg_type = type;
+	nh->nlmsg_flags = flags;
+	if (plen && payload)
+		memcpy((char *)nh + NLMSG_HDRLEN, payload, plen);
+	return off + aligned;
+}
+
+static void test_wifi_genl_parse_family_ack(void)
+{
+	char buf[256];
+	size_t off = 0;
+	struct nlmsgerr ack;
+	char reply[64];
+	struct genlmsghdr *gh;
+	struct nlattr *na;
+	uint16_t family = 0x1c;
+
+	memset(&ack, 0, sizeof(ack));
+	off = ut_nlmsg_put(buf, off, sizeof(buf), NLMSG_ERROR, 0, &ack, sizeof(ack));
+
+	memset(reply, 0, sizeof(reply));
+	gh = (struct genlmsghdr *)reply;
+	gh->cmd = CTRL_CMD_NEWFAMILY;
+	gh->version = 1;
+	na = (struct nlattr *)(reply + GENL_HDRLEN);
+	na->nla_type = CTRL_ATTR_FAMILY_ID;
+	na->nla_len = (uint16_t)(NLA_HDRLEN + sizeof(family));
+	memcpy((char *)na + NLA_HDRLEN, &family, sizeof(family));
+	off = ut_nlmsg_put(buf, off, sizeof(buf), GENL_ID_CTRL, 0, reply,
+		GENL_HDRLEN + NLA_ALIGN(na->nla_len));
+
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0x1c, wifi_genl_parse_family(buf, off));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, wifi_genl_parse_family(buf, NLMSG_ALIGN(NLMSG_LENGTH(sizeof(ack)))));
+}
+
+static void test_wifi_scan_bss_should_emit(void)
+{
+	unsigned char if_mac[6] = {0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff};
+	unsigned char neighbor[6] = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66};
+	const char *mode;
+
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+		wifi_scan_bss_should_emit(1, 1, 2, 1, if_mac, 1, if_mac, &mode));
+	assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "client", mode);
+
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+		wifi_scan_bss_should_emit(0, 0, 2, 1, if_mac, 1, neighbor, &mode));
+
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+		wifi_scan_bss_should_emit(0, 0, 3, 1, if_mac, 1, if_mac, &mode));
+	assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "unknown", mode);
+
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+		wifi_scan_bss_should_emit(0, 0, 3, 0, if_mac, 1, if_mac, &mode));
 }
 #endif
 
@@ -1259,6 +1380,8 @@ void system_test(char *binary) {
 	test_perf_events_memory_bandwidth_config();
 	test_smbios_processor_socket_labels();
 	system_initialize();
+	test_nvme_kelvin_to_celsius();
+	test_nvme_smart_emit();
     ac->system_procfs = malloc(PATH_MAX + 1);
     ac->system_sysfs = malloc(PATH_MAX + 1);
     ac->system_rundir = malloc(PATH_MAX + 1);
@@ -1557,6 +1680,14 @@ void system_test(char *binary) {
     metric_test_run(CMP_EQUAL, "system_uptime_seconds", "system_uptime_seconds", 194556);
     test_get_uptime_pid1_starttime();
     test_nvme_kelvin_to_celsius();
+    test_wifi_genl_parse_family_ack();
+    test_wifi_scan_bss_should_emit();
+    metric_test_run(CMP_EQUAL, "disk_io_bytes_total{dev=\"sda\",op=\"read\"}", "disk_io_bytes_total", 3842695.0 * 512);
+    metric_test_run(CMP_EQUAL, "disk_io_bytes_total{dev=\"sda1\",op=\"read\"}", "disk_io_bytes_total", 208.0 * 512);
+    metric_test_run(CMP_EQUAL, "disk_io_bytes_total{dev=\"nvme0n1\",op=\"read\"}", "disk_io_bytes_total", 100.0 * 512);
+    metric_test_run(CMP_EQUAL, "disk_io_bytes_total{dev=\"nvme0n1p1\",op=\"read\"}", "disk_io_bytes_total", 50.0 * 512);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+        ut_metric_has_label("cpu_frequency_hertz", "cpu", "1"));
     metric_test_run(CMP_EQUAL, "os_distribution{os=\"linux\",name=\"CentOS Linux\",version=\"7 (Core)\",pretty=\"CentOS Linux 7 (Core)\"}", "os_distribution", 1);
     test_get_distribution_name_fallbacks();
     metric_test_run(CMP_EQUAL, "system_product_name{name=\"Raspberry Pi 5 Model B Rev 1.1\"}", "system_product_name", 1);

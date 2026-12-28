@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.8)
 
-set(VERSION 3.4.1)
+set(VERSION 3.4.2)
 project(alligator VERSION ${VERSION})
 # Same switch for Debug, Release, RelWithDebInfo, and MinSizeRel.
 # option() will not replace a value already in the cache, so an older
@@ -540,6 +540,7 @@ set(STATIC_FILES
 	lang/push.c
 	lang/del.c
 	system/common.c
+	system/nvme.c
 	system/freebsd.c
 	system/freebsd/sysctl.c
 	system/freebsd/services.c
