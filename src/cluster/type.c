@@ -268,7 +268,7 @@ string* maglev_key_make(cluster_node *cn, char* name, alligator_ht *lbl) {
 			labels_container *labelscont = NULL;
 			if (!cn->sharding_key[i]) // alias for __name__: NULL
 				string_cat(hash_str, name, strlen(name));
-			else if ((labelscont = alligator_ht_search(lbl, labels_hash_compare, cn->sharding_key[i], tommy_strhash_u32(0, cn->sharding_key[i]))))
+			else if ((labelscont = alligator_ht_search(lbl, labels_hash_compare, cn->sharding_key[i], ac->metrictree_hashfunc_get(cn->sharding_key[i]))))
 				string_cat(hash_str, labelscont->key, strlen(labelscont->key));
 		}
 	}

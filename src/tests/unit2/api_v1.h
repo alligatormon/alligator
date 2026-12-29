@@ -5,6 +5,7 @@
 #include "lang/type.h"
 #include "cluster/type.h"
 #include "common/logs.h"
+#include "common/xxh.h"
 #include "metric/namespace.h"
 
 void api_test_query_1() {
@@ -367,6 +368,60 @@ void api_test_cluster_maglev_follows_sort() {
         assert_equal_string(__FILE__, __FUNCTION__, __LINE__, params->node_name[i], srv->name);
         assert_equal_int(__FILE__, __FUNCTION__, __LINE__, (int)srv->index, (int)(srv - cn->servers));
     }
+}
+
+/* Label sharding_key lookup must use the same hash as labels_hash_insert.
+ * unit2 defaults to lookup3, which accidentally matches tommy_strhash_u32;
+ * production defaults to XXH3, so this test switches to that hash. */
+void api_test_cluster_maglev_label_sharding_key() {
+    uint64_t (*saved_hashfunc)(const char *, uint32_t, uint32_t);
+    uint64_t (*saved_hashfunc_get)(const char *);
+    alligator_ht *lbl;
+    cluster_node cn;
+    char *label_keys[2];
+    char *name_keys[1];
+    char *mix_keys[2];
+    string *hash_str;
+
+    saved_hashfunc = ac->metrictree_hashfunc;
+    saved_hashfunc_get = ac->metrictree_hashfunc_get;
+    ac->metrictree_hashfunc = xxh3_run;
+    ac->metrictree_hashfunc_get = xxh3_get;
+
+    lbl = alligator_ht_init(NULL);
+    labels_hash_insert_nocache(lbl, "server", "push-a");
+    labels_hash_insert_nocache(lbl, "source", "agent-1");
+
+    memset(&cn, 0, sizeof(cn));
+    label_keys[0] = "server";
+    label_keys[1] = "source";
+    cn.sharding_key = label_keys;
+    cn.sharding_key_size = 2;
+    hash_str = maglev_key_make(&cn, "cpu_usage", lbl);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, hash_str);
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "push-aagent-1", hash_str->s);
+    string_free(hash_str);
+
+    name_keys[0] = NULL;
+    cn.sharding_key = name_keys;
+    cn.sharding_key_size = 1;
+    hash_str = maglev_key_make(&cn, "cpu_usage", lbl);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, hash_str);
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "cpu_usage", hash_str->s);
+    string_free(hash_str);
+
+    mix_keys[0] = NULL;
+    mix_keys[1] = "server";
+    cn.sharding_key = mix_keys;
+    cn.sharding_key_size = 2;
+    hash_str = maglev_key_make(&cn, "cpu_usage", lbl);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, hash_str);
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "cpu_usagepush-a", hash_str->s);
+    string_free(hash_str);
+
+    labels_hash_free(lbl);
+    ac->metrictree_hashfunc = saved_hashfunc;
+    ac->metrictree_hashfunc_get = saved_hashfunc_get;
 }
 
 void api_test_global_options_and_errors() {

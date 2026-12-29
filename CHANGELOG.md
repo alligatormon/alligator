@@ -1,5 +1,9 @@
 Changelog
 
+## 3.4.3
+
+- **cluster:** Maglev label `sharding_key` lookup uses `metrictree_hashfunc_get`, matching label HT inserts. The previous `tommy_strhash_u32` search missed labels on the default XXH3 hash, so a label-only `sharding_key` produced an empty Maglev key.
+
 ## 3.4.2
 
 - **system / NVMe SMART:** the controller SMART/Health log is read from `/dev/nvmeX` with NSID `0xffffffff` (fallback `0`) and exported as `disk=nvmeX` `nsid=0`. Per-namespace SMART runs only when Identify Controller LPA bit 0 is set, and keeps `disk=nvmeXnY`. ioctl `< 0` is logged as errno; a positive return is the NVMe status. Temperature `0` K is skipped. See `doc/system.md`.
