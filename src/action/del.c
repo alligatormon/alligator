@@ -35,7 +35,7 @@ void action_node_free(action_node *an)
 	if (an->metric_name_transform_replacement)
 		free(an->metric_name_transform_replacement);
 	if (an->metric_name_transform_compiled)
-		pcre_free(an->metric_name_transform_compiled);
+		pcre2_local_code_free(an->metric_name_transform_compiled);
 	if (an->tls_cert_file)
 		free(an->tls_cert_file);
 	if (an->tls_key_file)

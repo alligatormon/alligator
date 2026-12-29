@@ -1,6 +1,6 @@
 #include "grok/type.h"
 #include "common/selector.h"
-#include <pcre.h>
+#include "common/pcre2_local.h"
 #include <string.h>
 
 static void test_string_tokens_check_or_add_exact(void)
@@ -82,34 +82,35 @@ void test_grok_pcre_expand_and_match(void)
 	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(dst->s, "(?<method>") != NULL);
 	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(dst->s, "(?<status>") != NULL);
 
-	const char *err = NULL;
-	int erroff = 0;
-	int copts = 0;
-#ifdef PCRE_UTF8
-	copts |= PCRE_UTF8;
+	char errbuf[256];
+	PCRE2_SIZE erroff = 0;
+	uint32_t copts = 0;
+#ifdef PCRE2_UTF
+	copts |= PCRE2_UTF;
 #endif
-#ifdef PCRE_UCP
-	copts |= PCRE_UCP;
+#ifdef PCRE2_UCP
+	copts |= PCRE2_UCP;
 #endif
-#ifdef PCRE_DUPNAMES
-	copts |= PCRE_DUPNAMES;
+#ifdef PCRE2_DUPNAMES
+	copts |= PCRE2_DUPNAMES;
 #endif
-	pcre *re = pcre_compile(dst->s, copts, &err, &erroff, NULL);
+	pcre2_code *re = pcre2_local_compile(dst->s, copts, 0, errbuf, sizeof(errbuf), &erroff, NULL);
 	if (!re)
-		re = pcre_compile(dst->s, 0, &err, &erroff, NULL);
+		re = pcre2_local_compile(dst->s, 0, 0, errbuf, sizeof(errbuf), &erroff, NULL);
 	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, re);
 
-	int ovector[30];
 	const char *line = "10.0.0.1 GET 200";
-	int rc = pcre_exec(re, NULL, line, (int)strlen(line), 0, 0, ovector, 30);
+	pcre2_match_data *md = pcre2_local_match_data(re);
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, md);
+	int rc = pcre2_local_match(re, md, NULL, 0, line, strlen(line), 0, 0);
 	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, rc > 0);
 
-	int n = pcre_get_stringnumber(re, "client_ip");
+	int n = pcre2_local_name_to_number(re, "client_ip");
 	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, n > 0);
 	char captured[32];
-	int beg = ovector[2 * n];
-	int end = ovector[2 * n + 1];
-	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, beg >= 0 && end > beg);
+	PCRE2_SIZE beg = 0, end = 0;
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+		pcre2_local_capture(md, rc, (unsigned)n, &beg, &end) == 1);
 	size_t cap_len = (size_t)(end - beg);
 	if (cap_len >= sizeof(captured))
 		cap_len = sizeof(captured) - 1;
@@ -117,7 +118,8 @@ void test_grok_pcre_expand_and_match(void)
 	captured[cap_len] = '\0';
 	assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "10.0.0.1", captured);
 
-	pcre_free(re);
+	pcre2_local_match_data_free(md);
+	pcre2_local_code_free(re);
 	string_free(src);
 	string_free(dst);
 
@@ -128,10 +130,10 @@ void test_grok_pcre_expand_and_match(void)
 	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, dst);
 	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(dst->s, "(?<process_name>") != NULL);
 	assert_ptr_null(__FILE__, __FUNCTION__, __LINE__, strstr(dst->s, "(?<[process]"));
-	err = NULL;
-	re = pcre_compile(dst->s, PCRE_DUPNAMES, &err, &erroff, NULL);
+	errbuf[0] = 0;
+	re = pcre2_local_compile(dst->s, PCRE2_DUPNAMES, 0, errbuf, sizeof(errbuf), &erroff, NULL);
 	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, re);
-	pcre_free(re);
+	pcre2_local_code_free(re);
 	string_free(src);
 	string_free(dst);
 
@@ -143,25 +145,30 @@ void test_grok_pcre_expand_and_match(void)
 	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, dst);
 	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(dst->s, "(?<proc>") != NULL);
 	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(dst->s, "(?<pid>") != NULL);
-	err = NULL;
-	re = pcre_compile(dst->s, copts, &err, &erroff, NULL);
+	errbuf[0] = 0;
+	re = pcre2_local_compile(dst->s, copts, 0, errbuf, sizeof(errbuf), &erroff, NULL);
 	if (!re)
-		re = pcre_compile(dst->s, 0, &err, &erroff, NULL);
+		re = pcre2_local_compile(dst->s, 0, 0, errbuf, sizeof(errbuf), &erroff, NULL);
 	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, re);
 	line = "start nginx/1234 end";
-	rc = pcre_exec(re, NULL, line, (int)strlen(line), 0, 0, ovector, 30);
+	md = pcre2_local_match_data(re);
+	assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, md);
+	rc = pcre2_local_match(re, md, NULL, 0, line, strlen(line), 0, 0);
 	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, rc > 0);
-	n = pcre_get_stringnumber(re, "proc");
+	n = pcre2_local_name_to_number(re, "proc");
 	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, n > 0);
-	beg = ovector[2 * n];
-	end = ovector[2 * n + 1];
+	beg = 0;
+	end = 0;
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+		pcre2_local_capture(md, rc, (unsigned)n, &beg, &end) == 1);
 	cap_len = (size_t)(end - beg);
 	if (cap_len >= sizeof(captured))
 		cap_len = sizeof(captured) - 1;
 	memcpy(captured, line + beg, cap_len);
 	captured[cap_len] = '\0';
 	assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "nginx", captured);
-	pcre_free(re);
+	pcre2_local_match_data_free(md);
+	pcre2_local_code_free(re);
 	string_free(src);
 	string_free(dst);
 

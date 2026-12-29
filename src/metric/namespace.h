@@ -110,7 +110,7 @@ labels_t* labels_initiate(namespace_struct *ns, alligator_ht *hash, char *name, 
 serializer_context *serializer_init(int serializer, string *str, char delimiter, string *engine, string *index_template, action_node *an, namespace_struct *ns);
 void dynatrace_action_counter_state_free(action_node *an);
 char* metric_transform_name(char *name, action_node *an);
-char* metric_transform_name_pattern(char *name, char *pattern, char *replacement, pcre **compiled, context_arg *carg, action_node *an);
+char* metric_transform_name_pattern(char *name, char *pattern, char *replacement, pcre2_code **compiled, context_arg *carg, action_node *an);
 void action_node_bind_carg_transforms(action_node *an, context_arg *carg);
 char *metric_transform_alt_for_include(const char *export_name, const char *tree_metric_key);
 /* Shared name/value matcher used by metricstransform and metric_filter. regexp=0 → strcmp. */

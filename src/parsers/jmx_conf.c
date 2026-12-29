@@ -3,7 +3,7 @@
 #include <string.h>
 #include <strings.h>
 
-#include <pcre.h>
+#include "common/pcre2_local.h"
 
 #include "common/strlcpy.h"
 #include "parsers/jmx_conf.h"
@@ -351,15 +351,12 @@ static int load_object_attr_map(json_t *v, jmx_target_cfg *cfg, int exclude, cha
 
 static int compile_rule(jmx_rule *rule, char *err, size_t errsz)
 {
-	const char *pcre_err = NULL;
-	int offset = 0;
-
 	if (!rule->pattern || !rule->pattern[0] || strlen(rule->pattern) > JMX_PATTERN_MAX) {
 		if (err && errsz)
 			strlcpy(err, "jmx rule pattern missing or too long", errsz);
 		return 0;
 	}
-	rule->compiled = pcre_compile(rule->pattern, 0, &pcre_err, &offset, NULL);
+	rule->compiled = pcre2_local_compile(rule->pattern, 0, 0, NULL, 0, NULL, NULL);
 	if (!rule->compiled) {
 		if (err && errsz)
 			strlcpy(err, "jmx rule pattern is not a valid regex", errsz);
@@ -873,7 +870,7 @@ void jmx_cfg_free(jmx_target_cfg *cfg)
 		}
 		free(cfg->rules[i].labels);
 		if (cfg->rules[i].compiled)
-			pcre_free(cfg->rules[i].compiled);
+			pcre2_local_code_free(cfg->rules[i].compiled);
 	}
 	free(cfg->rules);
 	free(cfg);
@@ -906,26 +903,29 @@ const jmx_rule *jmx_rule_match_caps(const jmx_target_cfg *cfg, const char *input
 		n = JMX_RULE_INPUT_MAX;
 	for (i = 0; i < cfg->nrules; i++) {
 		int rc;
-		int ovector[30];
-		pcre_extra extra;
+		pcre2_match_context *mctx;
+		pcre2_match_data *md;
 
 		if (!cfg->rules[i].compiled)
 			continue;
-		memset(&extra, 0, sizeof(extra));
-		extra.flags = PCRE_EXTRA_MATCH_LIMIT;
-		extra.match_limit = 100000;
-		rc = pcre_exec(cfg->rules[i].compiled, &extra, input, (int)n, 0, 0, ovector, 30);
+		mctx = pcre2_local_match_context();
+		if (mctx)
+			pcre2_local_match_context_set_limit(mctx, 100000);
+		md = pcre2_local_match_data(cfg->rules[i].compiled);
+		rc = md ? pcre2_local_match(cfg->rules[i].compiled, md, mctx, 0, input, n, 0, 0)
+			: PCRE2_ERROR_NOMATCH;
 		if (rc >= 0) {
 			int c;
 			int got = rc > 0 ? rc : 1;
 			if (got > 10)
 				got = 10;
 			if (caps && capn > 0) {
+				const PCRE2_SIZE *ov = pcre2_local_get_ovector_pointer(md);
 				for (c = 0; c < got && c < capn; c++) {
-					int a = ovector[c * 2];
-					int b = ovector[c * 2 + 1];
+					PCRE2_SIZE a = ov[c * 2];
+					PCRE2_SIZE b = ov[c * 2 + 1];
 					caps[c][0] = 0;
-					if (a >= 0 && b >= a && (size_t)b <= n && (b - a) < 256) {
+					if (a != PCRE2_UNSET && b != PCRE2_UNSET && b >= a && (size_t)b <= n && (b - a) < 256) {
 						memcpy(caps[c], input + a, (size_t)(b - a));
 						caps[c][b - a] = 0;
 					}
@@ -933,8 +933,12 @@ const jmx_rule *jmx_rule_match_caps(const jmx_target_cfg *cfg, const char *input
 			}
 			if (ncaps)
 				*ncaps = got;
+			pcre2_local_match_data_free(md);
+			pcre2_local_match_context_free(mctx);
 			return &cfg->rules[i];
 		}
+		pcre2_local_match_data_free(md);
+		pcre2_local_match_context_free(mctx);
 	}
 	return NULL;
 }

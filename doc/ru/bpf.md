@@ -236,7 +236,7 @@ JSON для одного kprobe:
 
 ## Capture mode
 
-`mode capture;` вешает отдельные capture-программы (`generic_kprobe_capture`, `generic_kretprobe_capture`, `generic_uprobe_capture`, `generic_uretprobe_capture`), а не программы count и latency. Каждый вызов копирует один буфер в ring buffer на 1MiB. Userspace гоняет PCRE1 по этому буферу. Именованные группы становятся Prometheus labels. Регулярное выражение не компилируется в eBPF, поток байт не склеивается: каждый `read`/`write` — отдельное событие. Кусок сообщения, который не совпал, отбрасывается.
+`mode capture;` вешает отдельные capture-программы (`generic_kprobe_capture`, `generic_kretprobe_capture`, `generic_uprobe_capture`, `generic_uretprobe_capture`), а не программы count и latency. Каждый вызов копирует один буфер в ring buffer на 1MiB. Userspace гоняет PCRE2 (8-bit) по этому буферу. Именованные группы становятся Prometheus labels. Регулярное выражение не компилируется в eBPF, поток байт не склеивается: каждый `read`/`write` — отдельное событие. Кусок сообщения, который не совпал, отбрасывается.
 
 Это не HTTP- и не TLS-парсер. OpenSSL ниже — пример разницы между аргументами на входе и буфером на возврате. Строки `curl -v` вроде `GET / HTTP/2` — логические; при HTTP/2 в `SSL_write` / `SSL_read` лежат client connection preface и бинарные фреймы (SETTINGS, HEADERS с HPACK и т.д.), а не ASCII request/status line.
 
@@ -319,9 +319,9 @@ namespace {
 - `label` — имя для `regex on=...`. Сырой буфер label не становится
 - `type=user_buffer` отклоняется, если у probe нет `mode capture`
 
-`regex on=LABEL pattern="..."` вызывает `pcre_exec` с длиной скопированного буфера, не через `strlen`. Нет совпадения — событие сброшено (`reason="regex_nomatch"`). Шаблон, который не скомпилировался (в том числе из‑за одинаковых имён named groups без `PCRE_DUPNAMES`), сбрасывает все события этого probe (`reason="regex_fail"`); в логе будет `bpf: probe '...' regex failed`. До шести именованных групп становятся labels. У серии также есть `probe` и `comm`. У `kretprobe` / `uretprobe` метка `probe` — это `symbol:ret` или `binary:symbol:ret`. Без `metric` имя — `bpf_us_fn_events_total`.
+`regex on=LABEL pattern="..."` вызывает `pcre2_match` с длиной скопированного буфера, не через `strlen`. Нет совпадения — событие сброшено (`reason="regex_nomatch"`). Шаблон, который не скомпилировался (в том числе из‑за одинаковых имён named groups без `PCRE2_DUPNAMES`), сбрасывает все события этого probe (`reason="regex_fail"`); в логе будет `bpf: probe '...' regex failed`. До шести именованных групп становятся labels. У серии также есть `probe` и `comm`. У `kretprobe` / `uretprobe` метка `probe` — это `symbol:ret` или `binary:symbol:ret`. Без `metric` имя — `bpf_us_fn_events_total`.
 
-`replace LABEL from=to …;` переписывает значение named group после матча и до создания серии. PCRE всегда захватывает байты из буфера (например `$`) и сам другую строку не подставит. Незамапленные значения остаются как есть. Можно повторять `replace` или перечислить несколько `from=to` в одной строке (всего до 16). Только capture.
+`replace LABEL from=to …;` переписывает значение named group после матча и до создания серии. PCRE2 всегда захватывает байты из буфера (например `$`) и сам другую строку не подставит. Незамапленные значения остаются как есть. Можно повторять `replace` или перечислить несколько `from=to` в одной строке (всего до 16). Только capture.
 
 ```
     regex on=buf pattern="^(?P<type>[+*$:-])";

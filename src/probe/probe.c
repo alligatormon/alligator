@@ -34,14 +34,22 @@ const double *probe_histogram_bounds(uint8_t *n)
 	return probe_hist_le;
 }
 
-static pcre *probe_compile_re(const char *pat)
+static pcre2_code *probe_compile_re(const char *pat)
 {
-	const char *err;
-	int erroffset;
+	char errbuf[256];
+	PCRE2_SIZE erroffset;
 
 	if (!pat || !*pat)
 		return NULL;
-	return pcre_compile(pat, 0, &err, &erroffset, NULL);
+	return pcre2_local_compile(pat, 0, 0, errbuf, sizeof(errbuf), &erroffset, NULL);
+}
+
+static int probe_re_test(pcre2_code *re, const char *buf, size_t n)
+{
+	pcre2_match_data *md = pcre2_local_match_data(re);
+	int rc = md ? pcre2_local_match(re, md, NULL, 0, buf, n, 0, 0) : PCRE2_ERROR_NOMATCH;
+	pcre2_local_match_data_free(md);
+	return rc >= 0;
 }
 
 static char **probe_json_str_list(json_t *j, uint64_t *out_size)
@@ -100,20 +108,20 @@ static void probe_free_str_array(char **arr, uint64_t n)
 	free(arr);
 }
 
-static void probe_free_pcre_array(pcre **arr, uint64_t n)
+static void probe_free_pcre_array(pcre2_code **arr, uint64_t n)
 {
 	if (!arr)
 		return;
 	for (uint64_t i = 0; i < n; i++) {
 		if (arr[i])
-			pcre_free(arr[i]);
+			pcre2_local_code_free(arr[i]);
 	}
 	free(arr);
 }
 
-static pcre **probe_compile_re_array(char **pats, uint64_t n)
+static pcre2_code **probe_compile_re_array(char **pats, uint64_t n)
 {
-	pcre **out;
+	pcre2_code **out;
 	uint64_t i;
 
 	if (!pats || !n)
@@ -227,7 +235,7 @@ static void probe_qr_step_clear(probe_qr_step *st)
 		return;
 	free(st->expect);
 	if (st->expect_re)
-		pcre_free(st->expect_re);
+		pcre2_local_code_free(st->expect_re);
 	free(st->send);
 	free(st->expect_bytes);
 }
@@ -239,7 +247,7 @@ static void probe_header_match_clear(probe_header_match *hm)
 	free(hm->header);
 	free(hm->regexp);
 	if (hm->re)
-		pcre_free(hm->re);
+		pcre2_local_code_free(hm->re);
 }
 
 static void probe_json_check_clear(probe_json_check *jc)
@@ -249,7 +257,7 @@ static void probe_json_check_clear(probe_json_check *jc)
 	free(jc->path);
 	free(jc->regexp);
 	if (jc->re)
-		pcre_free(jc->re);
+		pcre2_local_code_free(jc->re);
 }
 
 static void probe_qr_step_from_obj(probe_qr_step *st, json_t *obj)
@@ -487,7 +495,7 @@ static void probe_node_free(probe_node *pn)
 	free(pn->metric_name_transform_pattern);
 	free(pn->metric_name_transform_replacement);
 	if (pn->metric_name_transform_compiled)
-		pcre_free(pn->metric_name_transform_compiled);
+		pcre2_local_code_free(pn->metric_name_transform_compiled);
 	if (pn->env)
 		env_free(pn->env);
 	free(pn);
@@ -722,14 +730,13 @@ static int probe_bytes_find(const char *h, size_t hn, const char *n, size_t nn)
 
 static int probe_qr_step_matched(probe_qr_step *st, const char *buf, size_t n)
 {
-	int ovector[30];
 
 	if (!st)
 		return 1;
 	if (st->expect_bytes && st->expect_bytes_len)
 		return probe_bytes_find(buf, n, st->expect_bytes, st->expect_bytes_len);
 	if (st->expect_re)
-		return pcre_exec(st->expect_re, NULL, buf, (int)n, 0, 0, ovector, 30) >= 0;
+		return probe_re_test(st->expect_re, buf, n);
 	if (st->expect)
 		return 0;
 	return 1;
@@ -839,7 +846,6 @@ string *probe_http_request_body(probe_node *pn)
 
 int probe_http_eval_body(probe_node *pn, const char *body, size_t body_size, uint64_t *val)
 {
-	int ovector[30];
 	uint64_t i;
 
 	if (!pn || !val)
@@ -847,19 +853,19 @@ int probe_http_eval_body(probe_node *pn, const char *body, size_t body_size, uin
 	if (!body)
 		body = "";
 	for (i = 0; i < pn->fail_if_body_matches_regexp_size; i++) {
-		pcre *re = pn->fail_if_body_matches_re ? pn->fail_if_body_matches_re[i] : NULL;
+		pcre2_code *re = pn->fail_if_body_matches_re ? pn->fail_if_body_matches_re[i] : NULL;
 		if (!re)
 			continue;
-		if (pcre_exec(re, NULL, body, (int)body_size, 0, 0, ovector, 30) >= 0) {
+		if (probe_re_test(re, body, body_size)) {
 			*val = 0;
 			return 1;
 		}
 	}
 	for (i = 0; *val && i < pn->fail_if_body_not_matches_regexp_size; i++) {
-		pcre *re = pn->fail_if_body_not_matches_re ? pn->fail_if_body_not_matches_re[i] : NULL;
+		pcre2_code *re = pn->fail_if_body_not_matches_re ? pn->fail_if_body_not_matches_re[i] : NULL;
 		if (!re)
 			continue;
-		if (pcre_exec(re, NULL, body, (int)body_size, 0, 0, ovector, 30) < 0) {
+		if (!probe_re_test(re, body, body_size)) {
 			*val = 0;
 			return 1;
 		}
@@ -869,7 +875,6 @@ int probe_http_eval_body(probe_node *pn, const char *body, size_t body_size, uin
 
 int probe_dns_eval_answers(probe_node *pn, const char *answers, size_t answers_size, uint64_t *val)
 {
-	int ovector[30];
 	uint64_t i;
 
 	if (!pn || !val)
@@ -879,19 +884,19 @@ int probe_dns_eval_answers(probe_node *pn, const char *answers, size_t answers_s
 	if (!answers_size)
 		answers_size = strlen(answers);
 	for (i = 0; i < pn->fail_if_answer_matches_regexp_size; i++) {
-		pcre *re = pn->fail_if_answer_matches_re ? pn->fail_if_answer_matches_re[i] : NULL;
+		pcre2_code *re = pn->fail_if_answer_matches_re ? pn->fail_if_answer_matches_re[i] : NULL;
 		if (!re)
 			continue;
-		if (pcre_exec(re, NULL, answers, (int)answers_size, 0, 0, ovector, 30) >= 0) {
+		if (probe_re_test(re, answers, answers_size)) {
 			*val = 0;
 			return 1;
 		}
 	}
 	for (i = 0; *val && i < pn->fail_if_answer_not_matches_regexp_size; i++) {
-		pcre *re = pn->fail_if_answer_not_matches_re ? pn->fail_if_answer_not_matches_re[i] : NULL;
+		pcre2_code *re = pn->fail_if_answer_not_matches_re ? pn->fail_if_answer_not_matches_re[i] : NULL;
 		if (!re)
 			continue;
-		if (pcre_exec(re, NULL, answers, (int)answers_size, 0, 0, ovector, 30) < 0) {
+		if (!probe_re_test(re, answers, answers_size)) {
 			*val = 0;
 			return 1;
 		}
@@ -1062,7 +1067,6 @@ static int probe_header_lookup(const char *headers, const char *name, char *out,
 int probe_http_eval_headers(probe_node *pn, const char *headers, uint64_t *val)
 {
 	char value[1024];
-	int ovector[30];
 	uint64_t i;
 
 	if (!pn || !val)
@@ -1078,7 +1082,7 @@ int probe_http_eval_headers(probe_node *pn, const char *headers, uint64_t *val)
 			}
 			continue;
 		}
-		if (hm->re && pcre_exec(hm->re, NULL, value, (int)strlen(value), 0, 0, ovector, 30) >= 0) {
+		if (hm->re && probe_re_test(hm->re, value, strlen(value))) {
 			*val = 0;
 			return 1;
 		}
@@ -1093,7 +1097,7 @@ int probe_http_eval_headers(probe_node *pn, const char *headers, uint64_t *val)
 			}
 			continue;
 		}
-		if (hm->re && pcre_exec(hm->re, NULL, value, (int)strlen(value), 0, 0, ovector, 30) < 0) {
+		if (hm->re && !probe_re_test(hm->re, value, strlen(value))) {
 			*val = 0;
 			return 1;
 		}
@@ -1142,7 +1146,6 @@ int probe_json_validate(probe_node *pn, const char *body, size_t body_size, uint
 	json_error_t err;
 	json_t *root;
 	uint64_t i;
-	int ovector[30];
 
 	if (!pn || !pn->json_checks_size || !val)
 		return 0;
@@ -1169,7 +1172,7 @@ int probe_json_validate(probe_node *pn, const char *body, size_t body_size, uint
 				dump = json_dumps(node, JSON_COMPACT);
 				s = dump;
 			}
-			if (!s || pcre_exec(jc->re, NULL, s, (int)strlen(s), 0, 0, ovector, 30) >= 0) {
+			if (!s || probe_re_test(jc->re, s, strlen(s))) {
 				free(dump);
 				*val = 0;
 				json_decref(root);

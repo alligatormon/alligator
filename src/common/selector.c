@@ -1,5 +1,5 @@
 #include <string.h>
-#include <pcre.h>
+#include "common/pcre2_local.h"
 #include "dstructures/tommy.h"
 #include <stdlib.h>
 #include <stdio.h>
@@ -903,11 +903,19 @@ int8_t match_mapper(match_rules *mrules, char *str, size_t size, char *name)
 	regex_list *node = mrules->head;
 	while (node)
 	{
-		int str_vector[3];
-		/* Prefer plain pcre_exec for portability (JIT isn't guaranteed). */
-		int pcreExecRet = pcre_exec(node->re_compiled, node->pcre_extra, str, (int)size, 0, 0, str_vector, 3);
+		/* Match data belongs to this call; the compiled pattern is
+		 * read-only and shared between libuv threads. */
+		pcre2_match_data *md = pcre2_local_match_data(node->re_compiled);
+		if (!md)
+		{
+			node = node->next;
+			continue;
+		}
+		int rc = pcre2_local_match(node->re_compiled, md, NULL, node->jit,
+		                           str, size, 0, 0);
+		pcre2_local_match_data_free(md);
 
-		if (pcreExecRet < 0)
+		if (rc < 0)
 			node = node->next;
 		else
 		{
@@ -935,31 +943,20 @@ void match_push(match_rules *mrules, char *str, size_t len)
 			return;
 		memcpy(strnormalized, str + 1, interior_len);
 		strnormalized[interior_len] = '\0';
-		const char *pcreErrorStr;
-		int pcreErrorOffset;
+		char errbuf[256];
 		regex_list *node = malloc(sizeof(regex_list));
 		if (!node) {
 			free(strnormalized);
 			return;
 		}
 		node->next = NULL;
-		node->jstack = pcre_jit_stack_alloc(1000,10000);
-		node->re_compiled = pcre_compile(strnormalized, 0, &pcreErrorStr, &pcreErrorOffset, NULL);
+		/* JIT is optional; on failure the pattern stays usable through the
+		 * interpreter. */
+		node->re_compiled = pcre2_local_compile(strnormalized, 0, 1, errbuf,
+		                                        sizeof(errbuf), NULL, &node->jit);
 		if(!node->re_compiled)
 		{
-			glog(L_ERROR, "ERROR: Could not compile '%s': %s\n", strnormalized, pcreErrorStr);
-			pcre_jit_stack_free(node->jstack);
-			free(strnormalized);
-			free(node);
-			return;
-		}
-
-		node->pcre_extra = pcre_study(node->re_compiled, PCRE_STUDY_JIT_COMPILE, &pcreErrorStr);
-		if(pcreErrorStr)
-		{
-			glog(L_ERROR, "ERROR: Could not study '%s': %s\n", strnormalized, pcreErrorStr);
-			pcre_jit_stack_free(node->jstack);
-			pcre_free(node->re_compiled);
+			glog(L_ERROR, "ERROR: Could not compile '%s': %s\n", strnormalized, errbuf);
 			free(strnormalized);
 			free(node);
 			return;
@@ -969,10 +966,7 @@ void match_push(match_rules *mrules, char *str, size_t len)
 		free(strnormalized);
 		if (!node->name)
 		{
-			pcre_jit_stack_free(node->jstack);
-			if (node->pcre_extra)
-				pcre_free_study(node->pcre_extra);
-			pcre_free(node->re_compiled);
+			pcre2_local_code_free(node->re_compiled);
 			free(node);
 			return;
 		}
@@ -1026,9 +1020,10 @@ void match_free(match_rules *mrules)
 	alligator_ht_foreach(mrules->hash, match_foreach);
 
 	regex_list *node = mrules->head;
-	while (node != mrules->tail)
+	while (node)
 	{
 		free(node->name);
+		pcre2_local_code_free(node->re_compiled);
 		regex_list *prev = node;
 		node = node->next;
 		free(prev);

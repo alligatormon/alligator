@@ -724,7 +724,7 @@ void carg_free(context_arg *carg)
 	}
 	if (carg->metric_name_transform_compiled)
 	{
-		pcre_free(carg->metric_name_transform_compiled);
+		pcre2_local_code_free(carg->metric_name_transform_compiled);
 		carg->metric_name_transform_compiled = NULL;
 	}
 
@@ -943,7 +943,7 @@ void parse_metric_name_transform(context_arg *carg, json_t *root)
 		carg->metric_name_transform_pattern = pattern ? strdup(pattern) : NULL;
 		if (carg->metric_name_transform_compiled)
 		{
-			pcre_free(carg->metric_name_transform_compiled);
+			pcre2_local_code_free(carg->metric_name_transform_compiled);
 			carg->metric_name_transform_compiled = NULL;
 		}
 	}

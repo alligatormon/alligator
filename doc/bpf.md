@@ -240,7 +240,7 @@ JSON for one kprobe:
 
 ## Capture mode
 
-`mode capture;` attaches dedicated capture programs (`generic_kprobe_capture`, `generic_kretprobe_capture`, `generic_uprobe_capture`, `generic_uretprobe_capture`), not the count and latency programs. Each call copies one buffer into a 1MiB ring buffer. Userspace runs a PCRE1 pattern on that buffer. Named groups become Prometheus labels. The pattern is not compiled into eBPF, and Alligator does not reassemble a byte stream: each `read`/`write` is one event. A partial message that does not match is dropped.
+`mode capture;` attaches dedicated capture programs (`generic_kprobe_capture`, `generic_kretprobe_capture`, `generic_uprobe_capture`, `generic_uretprobe_capture`), not the count and latency programs. Each call copies one buffer into a 1MiB ring buffer. Userspace runs a PCRE2 (8-bit) pattern on that buffer. Named groups become Prometheus labels. The pattern is not compiled into eBPF, and Alligator does not reassemble a byte stream: each `read`/`write` is one event. A partial message that does not match is dropped.
 
 This is not an HTTP or TLS parser. OpenSSL below is only an example of entry arguments versus a return-time buffer. `curl -v` lines such as `GET / HTTP/2` are logical; with HTTP/2 the bytes in `SSL_write` / `SSL_read` are the client connection preface and binary frames (SETTINGS, HEADERS with HPACK, and so on), not an ASCII request or status line.
 
@@ -323,9 +323,9 @@ In plain config a quoted pattern keeps the backslashes you write. PCRE `\s` is w
 - `label` — name used by `regex on=...`. The raw buffer is not a label
 - `type=user_buffer` is rejected unless the probe is `mode capture`
 
-`regex on=LABEL pattern="..."` runs `pcre_exec` on that buffer's copied length, not on a C string. No match drops the event (`reason="regex_nomatch"`). A pattern that fails to compile (including duplicate named groups without `PCRE_DUPNAMES`) drops every event from that probe (`reason="regex_fail"`); look for `bpf: probe '...' regex failed` in the log. Up to six named groups become labels. The series also has `probe` and `comm`. On a `kretprobe` / `uretprobe`, `probe` is `symbol:ret` or `binary:symbol:ret`. Without `metric`, the name is `bpf_us_fn_events_total`.
+`regex on=LABEL pattern="..."` runs `pcre2_match` on that buffer's copied length, not on a C string. No match drops the event (`reason="regex_nomatch"`). A pattern that fails to compile (including duplicate named groups without `PCRE2_DUPNAMES`) drops every event from that probe (`reason="regex_fail"`); look for `bpf: probe '...' regex failed` in the log. Up to six named groups become labels. The series also has `probe` and `comm`. On a `kretprobe` / `uretprobe`, `probe` is `symbol:ret` or `binary:symbol:ret`. Without `metric`, the name is `bpf_us_fn_events_total`.
 
-`replace LABEL from=to …;` rewrites a named-group value after the match and before the series is created. PCRE always captures the bytes in the buffer (for example `$`); it cannot emit a different string by itself. Unmapped values stay as captured. Repeat `replace` lines or put several `from=to` pairs on one line (up to 16 total). Capture-only.
+`replace LABEL from=to …;` rewrites a named-group value after the match and before the series is created. PCRE2 always captures the bytes in the buffer (for example `$`); it cannot emit a different string by itself. Unmapped values stay as captured. Repeat `replace` lines or put several `from=to` pairs on one line (up to 16 total). Capture-only.
 
 ```
     regex on=buf pattern="^(?P<type>[+*$:-])";

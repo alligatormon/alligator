@@ -1,5 +1,5 @@
 #pragma once
-#include <pcre.h>
+#include "common/pcre2_local.h"
 #include <pthread.h>
 #include "dstructures/tommy.h"
 #include "events/context_arg.h"
@@ -29,8 +29,10 @@ typedef struct grok_node
 	char *value;
 	string *match;
 	string *expanded_match;
-	pcre *reg;
-	pcre_extra *pcre_extra;
+	pcre2_code *reg;
+	pcre2_match_context *mctx;
+	/* 1 when reg has JIT compilation active. */
+	int jit;
 	int capturecount;
 	int namecount;
 	int name_entry_size;

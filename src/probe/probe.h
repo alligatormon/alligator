@@ -2,14 +2,14 @@
 #include "dstructures/tommy.h"
 #include "events/context_arg.h"
 #include <jansson.h>
-#include <pcre.h>
+#include "common/pcre2_local.h"
 
 #define PROBE_HIST_BUCKETS 18
 
 typedef struct probe_qr_step
 {
 	char *expect;
-	pcre *expect_re;
+	pcre2_code *expect_re;
 	char *send;
 	char *expect_bytes;
 	size_t expect_bytes_len;
@@ -20,7 +20,7 @@ typedef struct probe_header_match
 {
 	char *header;
 	char *regexp;
-	pcre *re;
+	pcre2_code *re;
 	uint8_t allow_missing;
 } probe_header_match;
 
@@ -28,7 +28,7 @@ typedef struct probe_json_check
 {
 	char *path;
 	char *regexp;
-	pcre *re;
+	pcre2_code *re;
 	uint8_t must_exist;
 } probe_json_check;
 
@@ -41,7 +41,7 @@ typedef struct probe_node
 	json_t *metricstransform;
 	char *metric_name_transform_pattern;
 	char *metric_name_transform_replacement;
-	pcre *metric_name_transform_compiled;
+	pcre2_code *metric_name_transform_compiled;
 	alligator_ht *env;
 	uint64_t follow_redirects;
 	uint8_t method;
@@ -70,11 +70,11 @@ typedef struct probe_node
 	uint64_t valid_status_codes_size;
 
 	char **fail_if_body_matches_regexp;
-	pcre **fail_if_body_matches_re;
+	pcre2_code **fail_if_body_matches_re;
 	uint64_t fail_if_body_matches_regexp_size;
 
 	char **fail_if_body_not_matches_regexp;
-	pcre **fail_if_body_not_matches_re;
+	pcre2_code **fail_if_body_not_matches_re;
 	uint64_t fail_if_body_not_matches_regexp_size;
 
 	probe_header_match *fail_if_header_matches;
@@ -86,11 +86,11 @@ typedef struct probe_node
 	uint64_t valid_rcodes_size;
 
 	char **fail_if_answer_matches_regexp;
-	pcre **fail_if_answer_matches_re;
+	pcre2_code **fail_if_answer_matches_re;
 	uint64_t fail_if_answer_matches_regexp_size;
 
 	char **fail_if_answer_not_matches_regexp;
-	pcre **fail_if_answer_not_matches_re;
+	pcre2_code **fail_if_answer_not_matches_re;
 	uint64_t fail_if_answer_not_matches_regexp_size;
 
 	char *payload;

@@ -115,5 +115,5 @@ Prioritize by missed lines × testability:
 | NULL deref when response has extra pairs | `parsers/redis.c` `redis_query` | Break when `redis_keys[j]` is NULL; clear `carg->data` after free |
 | `free()` on stack key array in tests | `api_test_parser_redis_query` | `carg->data` must be heap `calloc`'d; `redis_keys_free` frees the array |
 | Infinite loop on comma-separated group keys | `metric/labels.c` `labels_to_groupkey`, `labels_to_hash` | Advance `i` by token length and optional comma after each field |
-| macOS PCRE JIT | `common/selector.c` | `pcre_exec` instead of `pcre_jit_exec` |
+| macOS PCRE JIT | `common/selector.c` | `pcre_exec` instead of `pcre_jit_exec`; superseded by the PCRE2 migration (`pcre2_local_match` with JIT) |
 | Profiling segfaults | tests | Split serializer/redis tests; no nested format matrices |

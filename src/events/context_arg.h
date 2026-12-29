@@ -253,7 +253,7 @@ struct context_arg
 	json_t *metricstransform;
 	char *metric_name_transform_pattern;
 	char *metric_name_transform_replacement;
-	pcre *metric_name_transform_compiled;
+	pcre2_code *metric_name_transform_compiled;
 	/* Ingest name filter (entrypoint / aggregate). JSON + compiled rules. */
 	json_t *metric_filter;
 	struct metric_filter *metric_filter_rules;

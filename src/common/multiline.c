@@ -1,6 +1,6 @@
 #include "common/multiline.h"
 #include "common/pcre_parser.h"
-#include <pcre.h>
+#include "common/pcre2_local.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -54,9 +54,11 @@ static int ml_match(regex_match *re, const char *line, size_t len)
 {
 	if (!re || !re->regex_compiled)
 		return 0;
-	int ovector[30];
-	int rc = pcre_exec(re->regex_compiled, re->pcreExtra, line, (int)len,
-			   0, 0, ovector, 30);
+	pcre2_match_data *md = pcre2_local_match_data(re->regex_compiled);
+	if (!md)
+		return 0;
+	int rc = pcre2_local_match(re->regex_compiled, md, re->match_context, re->jit, line, len, 0, 0);
+	pcre2_local_match_data_free(md);
 	return rc >= 0;
 }
 

@@ -2,7 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <inttypes.h>
-#include <pcre.h>
+#include "common/pcre2_local.h"
 #include <librdkafka/rdkafka.h>
 #include "common/logs.h"
 #include "common/selector.h"
@@ -23,16 +23,16 @@ typedef struct kafka_hw {
 	int64_t high;
 } kafka_hw;
 
-static void kafka_re_free4(pcre *a, pcre *b, pcre *c, pcre *d)
+static void kafka_re_free4(pcre2_code *a, pcre2_code *b, pcre2_code *c, pcre2_code *d)
 {
 	if (a)
-		pcre_free(a);
+		pcre2_local_code_free(a);
 	if (b)
-		pcre_free(b);
+		pcre2_local_code_free(b);
 	if (c)
-		pcre_free(c);
+		pcre2_local_code_free(c);
 	if (d)
-		pcre_free(d);
+		pcre2_local_code_free(d);
 }
 
 static alligator_ht *kafka_clients = NULL;
@@ -89,44 +89,51 @@ static int kafka_query_is_reserved(const char *name)
 		!strcmp(name, "key");
 }
 
-static pcre *kafka_re_compile(const char *pat)
+static pcre2_code *kafka_re_compile(const char *pat)
 {
-	const char *err;
-	int erroff;
+	char errbuf[256];
+	PCRE2_SIZE erroff;
 
 	if (!pat || !pat[0])
 		return NULL;
-	return pcre_compile(pat, 0, &err, &erroff, NULL);
+	return pcre2_local_compile(pat, 0, 0, errbuf, sizeof(errbuf), &erroff, NULL);
 }
 
-static int kafka_re_allowed(pcre *inc, pcre *exc, const char *name)
+static int kafka_re_test(pcre2_code *re, const char *name, int nlen)
 {
-	int ovector[30];
+	pcre2_match_data *md = pcre2_local_match_data(re);
+	int rc = md ? pcre2_local_match(re, md, NULL, 0, name, (PCRE2_SIZE)nlen, 0, 0) : PCRE2_ERROR_NOMATCH;
+	pcre2_local_match_data_free(md);
+	return rc;
+}
+
+static int kafka_re_allowed(pcre2_code *inc, pcre2_code *exc, const char *name)
+{
 	int nlen;
 
 	if (!name)
 		return 0;
 	nlen = (int)strlen(name);
-	if (inc && pcre_exec(inc, NULL, name, nlen, 0, 0, ovector, 30) < 0)
+	if (inc && kafka_re_test(inc, name, nlen) < 0)
 		return 0;
-	if (exc && pcre_exec(exc, NULL, name, nlen, 0, 0, ovector, 30) >= 0)
+	if (exc && kafka_re_test(exc, name, nlen) >= 0)
 		return 0;
 	return 1;
 }
 
 int kafka_name_allowed(const char *name, const char *include_re, const char *exclude_re)
 {
-	pcre *inc = kafka_re_compile(include_re);
-	pcre *exc = kafka_re_compile(exclude_re);
+	pcre2_code *inc = kafka_re_compile(include_re);
+	pcre2_code *exc = kafka_re_compile(exclude_re);
 	int ok;
 
 	if (include_re && include_re[0] && !inc)
 		return 0;
 	ok = kafka_re_allowed(inc, exc, name);
 	if (inc)
-		pcre_free(inc);
+		pcre2_local_code_free(inc);
 	if (exc)
-		pcre_free(exc);
+		pcre2_local_code_free(exc);
 	return ok;
 }
 
@@ -187,7 +194,7 @@ static void kafka_hw_free(kafka_hw *arr, size_t n)
 }
 
 static void kafka_collect_groups(context_arg *carg, rd_kafka_t *rk, kafka_hw *hws, size_t hw_n,
-	pcre *group_inc, pcre *group_exc, int timeout_ms)
+	pcre2_code *group_inc, pcre2_code *group_exc, int timeout_ms)
 {
 	const struct rd_kafka_group_list *grplist = NULL;
 	rd_kafka_resp_err_t err;
@@ -340,10 +347,10 @@ static void kafka_collect(context_arg *carg)
 	kafka_hw *hws = NULL;
 	size_t hw_n = 0;
 	size_t hw_cap = 0;
-	pcre *topic_inc;
-	pcre *topic_exc;
-	pcre *group_inc;
-	pcre *group_exc;
+	pcre2_code *topic_inc;
+	pcre2_code *topic_exc;
+	pcre2_code *group_inc;
+	pcre2_code *group_exc;
 	int timeout_ms;
 	int i;
 	int64_t topics_kept = 0;

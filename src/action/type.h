@@ -2,7 +2,7 @@
 #include "dstructures/tommy.h"
 #include "events/context_arg.h"
 #include "query/promql.h"
-#include "pcre.h"
+#include "common/pcre2_local.h"
 #define ACTION_TYPE_SHELL 0
 
 typedef struct action_node
@@ -31,7 +31,7 @@ typedef struct action_node
 	uint8_t log_level_defined;
 	char *metric_name_transform_pattern;
 	char *metric_name_transform_replacement;
-	pcre *metric_name_transform_compiled;
+	pcre2_code *metric_name_transform_compiled;
 	/* Optional client TLS for HTTPS actions (OTLP mTLS, etc.). */
 	char *tls_cert_file;
 	char *tls_key_file;

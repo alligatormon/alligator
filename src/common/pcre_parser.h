@@ -1,5 +1,5 @@
 #pragma once
-#include <pcre.h>
+#include "pcre2_local.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -50,12 +50,22 @@ typedef struct regex_match
 	uint64_t unknown_error;
 	char *pattern;
 
-	pcre_jit_stack* jstack;
-	pcre *regex_compiled;
-	pcre_extra *pcreExtra;
+	/* Read-only after compilation; safe to share between threads. Match
+	 * data is deliberately not stored here: alligator entrypoints match the
+	 * same shared patterns from several libuv threads and pcre2_match_data
+	 * belongs to one thread, so callers create it per match. */
+	pcre2_code *regex_compiled;
+	/* Shared read-only match context. Never assign a JIT stack to it: JIT
+	 * matching runs on a per-call machine stack, the thread-safe equivalent
+	 * of PCRE1's unassigned-stack behaviour. */
+	pcre2_match_context *match_context;
+	/* Optional preallocated JIT stack; always NULL in current callers. */
+	pcre2_jit_stack *jstack;
+	/* 1 when regex_compiled has JIT compilation active. */
+	int jit;
 
 	regex_metric *metrics;
-	/* Filled once in amtail_regex_compile; avoids pcre_fullinfo on every match. */
+	/* Filled once at compile time; avoids pcre2_pattern_info on every match. */
 	int pcre_name_count;
 	int pcre_name_entry_size;
 	const unsigned char *pcre_name_table;

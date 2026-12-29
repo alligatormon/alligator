@@ -64,7 +64,7 @@ endif()
 find_package(jansson REQUIRED)
 find_package(libuv REQUIRED)
 find_package(PostgreSQL REQUIRED)
-find_package(pcre REQUIRED)
+find_package(PCRE2 REQUIRED)
 find_package(libuuid REQUIRED)
 find_package(xxHash REQUIRED)
 find_package(RdKafka QUIET)
@@ -145,7 +145,7 @@ target_include_directories(avrl_static
 	PUBLIC ${AVRL_DIR}
 	PRIVATE ${CMAKE_SOURCE_DIR}
 )
-target_link_libraries(avrl_static PUBLIC pcre::libpcre jansson::jansson)
+target_link_libraries(avrl_static PUBLIC PCRE2::8BIT jansson::jansson)
 if(CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
 	# AF_INET/AF_INET6 live in <sys/socket.h>. FreeBSD's <arpa/inet.h>
 	# does not pull that in (Linux glibc does).
@@ -452,6 +452,7 @@ set(STATIC_FILES
 	common/aggregator.c
 	common/json_query.c
 	common/pcre_parser.c
+	common/pcre2_local.c
 	common/multiline.c
 	common/xml.c
 	mapping/mapping.c
@@ -730,9 +731,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	list(APPEND ALLIGATOR_EXTERNAL_STATIC_LIBS libfyaml.a)
 endif()
 set(ALLIGATOR_COMMON_LIBS
-	# Use pcre::libpcre (not pcre::pcre): the umbrella also links libpcreposix,
-	# whose POSIX regcomp/regexec/regfree collide with libc on Linux.
-	jansson::jansson pcre::libpcre PostgreSQL::PostgreSQL libuuid::libuuid
+	# Use PCRE2::8BIT (not PCRE2::POSIX): the POSIX wrapper's regcomp/regexec
+	# collide with libc on Linux.
+	jansson::jansson PCRE2::8BIT PostgreSQL::PostgreSQL libuuid::libuuid
 	xxHash::xxhash ${LIBUV_DRIVER}
 	RdKafka::rdkafka ${ALLIGATOR_EXTERNAL_STATIC_LIBS} avrl_static
 	ZLIB::ZLIB
@@ -999,7 +1000,7 @@ IF(${CMAKE_SYSTEM_NAME} MATCHES "Darwin")
 	target_link_libraries(${HEAD} ${COMMON} uv_a jansson libpq.a libpgcommon.a libpgport.a libxxhash.a)
 ENDIF(${CMAKE_SYSTEM_NAME} MATCHES "Darwin")
 IF(${CMAKE_SYSTEM_NAME} MATCHES "FreeBSD")
-	target_link_libraries(${HEAD} ${COMMON} uv_a libm.a kvm util geom libdevstat.a libjansson.a libpcre.a libjail.a picohttpparser.a libpq.a libpgcommon.a libpgport.a libxxhash.a)
+	target_link_libraries(${HEAD} ${COMMON} uv_a libm.a kvm util geom libdevstat.a libjansson.a libpcre2-8.a libjail.a picohttpparser.a libpq.a libpgcommon.a libpgport.a libxxhash.a)
 ENDIF(${CMAKE_SYSTEM_NAME} MATCHES "FreeBSD")
 IF(${CMAKE_SYSTEM_NAME} MATCHES "Linux")
 	target_link_libraries(${HEAD} ${COMMON} -Wl,--no-as-needed dl systemd jansson::jansson PostgreSQL::PostgreSQL)

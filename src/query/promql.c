@@ -4,7 +4,7 @@
 #include "common/http.h"
 #include "common/logs.h"
 #include <ctype.h>
-#include <pcre.h>
+#include "common/pcre2_local.h"
 
 #define PROMQL_MATCH_EQ 0
 #define PROMQL_MATCH_RE 1
@@ -323,8 +323,8 @@ static int promql_parse_matcher(const char **cur, const char *end)
 
 static void promql_set_name_regex(metric_query_context *mqc, const char *pat, size_t pat_len, uint8_t neg)
 {
-	const char *err = NULL;
-	int erroffset = 0;
+	char errbuf[256];
+	PCRE2_SIZE erroffset = 0;
 	char *tmp;
 
 	if (!mqc)
@@ -332,7 +332,7 @@ static void promql_set_name_regex(metric_query_context *mqc, const char *pat, si
 
 	if (mqc->name_re)
 	{
-		pcre_free(mqc->name_re);
+		pcre2_local_code_free(mqc->name_re);
 		mqc->name_re = NULL;
 	}
 	if (mqc->name_regex)
@@ -352,11 +352,11 @@ static void promql_set_name_regex(metric_query_context *mqc, const char *pat, si
 
 	mqc->name_regex = tmp;
 	mqc->name_re_neg = neg;
-	mqc->name_re = pcre_compile(tmp, 0, &err, &erroffset, NULL);
+	mqc->name_re = pcre2_local_compile(tmp, 0, 0, errbuf, sizeof(errbuf), &erroffset, NULL);
 	if (!mqc->name_re)
 	{
 		mqc->name_re_invalid = 1;
-		glog(L_ERROR, "promql: invalid __name__ regex '%s' at %d: %s\n", tmp, erroffset, err ? err : "unknown");
+		glog(L_ERROR, "promql: invalid __name__ regex '%s' at %zu: %s\n", tmp, (size_t)erroffset, errbuf[0] ? errbuf : "unknown");
 	}
 	else
 		mqc->name_re_invalid = 0;
@@ -704,7 +704,7 @@ void query_context_free(metric_query_context *mqc)
 	if (mqc->name_regex)
 		free(mqc->name_regex);
 	if (mqc->name_re)
-		pcre_free(mqc->name_re);
+		pcre2_local_code_free(mqc->name_re);
 	if (mqc->groupkey)
 		string_free(mqc->groupkey);
 	free(mqc);

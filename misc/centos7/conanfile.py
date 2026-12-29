@@ -10,7 +10,7 @@ class AlligatorCentos7Conan(ConanFile):
 	options = {"bpf": [True, False]}
 	default_options = {
 		"bpf": True,
-		"pcre/*:with_jit": True,
+		"pcre2/*:support_jit": True,
 		"libpq/*:with_openssl": True,
 		"libpq/*:shared": False,
 		"mariadb-connector-c/*:with_curl": False,
@@ -38,7 +38,7 @@ class AlligatorCentos7Conan(ConanFile):
 		self.requires("jansson/2.13.1")
 		self.requires("jemalloc/5.2.1")
 		self.requires("libuuid/1.0.3")
-		self.requires("pcre/8.45")
+		self.requires("pcre2/10.47")
 		self.requires("libpq/16.13")
 		self.requires("openssl/3.2.2")
 		self.requires("xxhash/0.8.2")

@@ -3,7 +3,7 @@
 #include <string.h>
 #include <ctype.h>
 #include <strings.h>
-#include <pcre.h>
+#include "common/pcre2_local.h"
 #include "main.h"
 #include "common/aggregator.h"
 #include "dstructures/tommy.h"
@@ -20,20 +20,7 @@
 
 extern aconf *ac;
 
-#ifndef PCRE_UTF8
-#define PCRE_UTF8 0
-#endif
-#ifndef PCRE_UCP
-#define PCRE_UCP 0
-#endif
-#ifndef PCRE_DUPNAMES
-#define PCRE_DUPNAMES 0
-#endif
-#ifndef PCRE_NO_UTF8_CHECK
-#define PCRE_NO_UTF8_CHECK 0
-#endif
-
-#define GROK_PCRE_OPTIONS (PCRE_UTF8 | PCRE_UCP | PCRE_DUPNAMES)
+#define GROK_PCRE_OPTIONS (PCRE2_UTF | PCRE2_UCP | PCRE2_DUPNAMES)
 
 void grok_sanitize_capture_name(const char *in, char *out, size_t outsz)
 {
@@ -102,7 +89,7 @@ void grok_sanitize_capture_name(const char *in, char *out, size_t outsz)
 
 typedef struct grok_ctx_cb {
 	string *line;
-	int *ovector;
+	pcre2_match_data *match_data;
 	alligator_ht *lbl;
 	alligator_ht *splited_lbl_inherited;
 	alligator_ht **splited_lbl;
@@ -340,22 +327,22 @@ static int grok_ensure_splited_lbl(struct grok_ctx_cb *ctx, uint64_t need)
 	return 0;
 }
 
-static int print_named_group(const char *name, size_t name_len, int beg, int end, void *arg)
+static int print_named_group(const char *name, size_t name_len, PCRE2_SIZE beg, PCRE2_SIZE end, void *arg)
 {
 	struct grok_ctx_cb *ctx = arg;
 	(void)name_len;
 
 	const char *line = ctx->line->s;
 
-	if (beg < 0)
+	if (beg == PCRE2_UNSET)
 		return 0;
 
 	size_t line_len = ctx->line->l;
-	if (end < beg || (size_t)beg >= line_len)
+	if (end < beg || beg >= line_len)
 		return 0;
-	if ((size_t)end > line_len)
-		end = (int)line_len;
-	size_t key_len = (size_t)(end - beg);
+	if (end > line_len)
+		end = line_len;
+	size_t key_len = end - beg;
 	/* Cap capture copy to avoid multi-MB stack VLAs. */
 	enum { GROK_CAPTURE_MAX = 65536 };
 	size_t copy_len = key_len < GROK_CAPTURE_MAX ? key_len : GROK_CAPTURE_MAX;
@@ -591,52 +578,45 @@ static int grok_compile_node(grok_node *gn, context_arg *carg)
 		return -1;
 	}
 
-	const char *pcreErrorStr = NULL;
-	int pcreErrorOffset = 0;
-	gn->reg = pcre_compile(gn->expanded_match->s, GROK_PCRE_OPTIONS, &pcreErrorStr, &pcreErrorOffset, NULL);
+	char errbuf[256];
+	PCRE2_SIZE pcreErrorOffset = 0;
+	/* First attempt keeps UTF/UCP/DUPNAMES; the retry drops UTF/UCP for
+	 * patterns those options reject, as before. JIT is attempted only once
+	 * the winning compile is known; failure falls back to the interpreter. */
+	gn->reg = pcre2_local_compile(gn->expanded_match->s, GROK_PCRE_OPTIONS, 0,
+	                              errbuf, sizeof(errbuf), &pcreErrorOffset, NULL);
 	if (!gn->reg) {
-		pcreErrorStr = NULL;
-		gn->reg = pcre_compile(gn->expanded_match->s, PCRE_DUPNAMES, &pcreErrorStr, &pcreErrorOffset, NULL);
+		gn->reg = pcre2_local_compile(gn->expanded_match->s, PCRE2_DUPNAMES, 0,
+		                              errbuf, sizeof(errbuf), &pcreErrorOffset, NULL);
 	}
 	if (!gn->reg) {
 		if (carg)
-			carglog(carg, L_ERROR, "PCRE grok compile failed at %d: %s: '%s'\n",
-				pcreErrorOffset, pcreErrorStr ? pcreErrorStr : "unknown", gn->expanded_match->s);
+			carglog(carg, L_ERROR, "PCRE grok compile failed at %zu: %s: '%s'\n",
+				(size_t)pcreErrorOffset, errbuf, gn->expanded_match->s);
 		else
-			glog(L_ERROR, "PCRE grok compile failed at %d: %s: '%s'\n",
-				pcreErrorOffset, pcreErrorStr ? pcreErrorStr : "unknown", gn->expanded_match->s);
+			glog(L_ERROR, "PCRE grok compile failed at %zu: %s: '%s'\n",
+				(size_t)pcreErrorOffset, errbuf, gn->expanded_match->s);
 		gn->compile_failed = 1;
 		return -1;
 	}
 
-	const char *studyErr = NULL;
-#ifdef PCRE_STUDY_JIT_COMPILE
-	gn->pcre_extra = pcre_study(gn->reg, PCRE_STUDY_JIT_COMPILE, &studyErr);
-#else
-	gn->pcre_extra = pcre_study(gn->reg, 0, &studyErr);
-#endif
-	if (studyErr) {
-		if (carg)
-			carglog(carg, L_WARN, "PCRE grok study: %s\n", studyErr);
-		else
-			glog(L_WARN, "PCRE grok study: %s\n", studyErr);
-	}
+	gn->jit = pcre2_local_jit(gn->reg);
 
-#if defined(PCRE_EXTRA_MATCH_LIMIT)
-	if (gn->pcre_extra) {
-		gn->pcre_extra->flags |= PCRE_EXTRA_MATCH_LIMIT;
-		gn->pcre_extra->match_limit = GROK_PCRE_MATCH_LIMIT;
-	}
-#endif
+	gn->mctx = pcre2_local_match_context();
+	pcre2_local_match_context_set_limit(gn->mctx, GROK_PCRE_MATCH_LIMIT);
 
-	pcre_fullinfo(gn->reg, gn->pcre_extra, PCRE_INFO_CAPTURECOUNT, &gn->capturecount);
-	pcre_fullinfo(gn->reg, gn->pcre_extra, PCRE_INFO_NAMECOUNT, &gn->namecount);
-	pcre_fullinfo(gn->reg, gn->pcre_extra, PCRE_INFO_NAMEENTRYSIZE, &gn->name_entry_size);
-	{
-		char *nametable = NULL;
-		pcre_fullinfo(gn->reg, gn->pcre_extra, PCRE_INFO_NAMETABLE, &nametable);
-		gn->nametable = nametable;
-	}
+	uint32_t capturecount = 0;
+	uint32_t namecount = 0;
+	uint32_t entry_size = 0;
+	const void *nametable = NULL;
+	pcre2_pattern_info(gn->reg, PCRE2_INFO_CAPTURECOUNT, &capturecount);
+	pcre2_pattern_info(gn->reg, PCRE2_INFO_NAMECOUNT, &namecount);
+	pcre2_pattern_info(gn->reg, PCRE2_INFO_NAMEENTRYSIZE, &entry_size);
+	pcre2_pattern_info(gn->reg, PCRE2_INFO_NAMETABLE, &nametable);
+	gn->capturecount = (int)capturecount;
+	gn->namecount = (int)namecount;
+	gn->name_entry_size = (int)entry_size;
+	gn->nametable = (const char *)nametable;
 	return 0;
 }
 
@@ -700,8 +680,8 @@ static void grok_ctx_cleanup(grok_ctx_cb *ctx)
 		labels_hash_free(ctx->splited_lbl_inherited);
 		ctx->splited_lbl_inherited = NULL;
 	}
-	free(ctx->ovector);
-	ctx->ovector = NULL;
+	pcre2_local_match_data_free(ctx->match_data);
+	ctx->match_data = NULL;
 }
 
 void grok_handler_callback(void *funcarg, void* arg)
@@ -736,21 +716,18 @@ void grok_handler_callback(void *funcarg, void* arg)
 	ctx->splited_le_names = NULL;
 	ctx->splited_counter_names = NULL;
 	ctx->splited_tags_names = NULL;
-	ctx->ovector = NULL;
+	ctx->match_data = NULL;
 
 	if (grok_compile_node(gn, ctx->carg) < 0)
 		return;
 
-	int ovecsize = (gn->capturecount + 1) * 3;
-	if (ovecsize < 30)
-		ovecsize = 30;
-	ctx->ovector = malloc(sizeof(int) * (size_t)ovecsize);
-	if (!ctx->ovector)
+	ctx->match_data = pcre2_local_match_data(gn->reg);
+	if (!ctx->match_data)
 		return;
 
-	/* Unanchored patterns bumpalong from offset 0 (PCRE / grok_exporter behaviour). */
-	int exec_opts = PCRE_NO_UTF8_CHECK;
-	int r = pcre_exec(gn->reg, gn->pcre_extra, ctx->line->s, (int)ctx->line->l, 0, exec_opts, ctx->ovector, ovecsize);
+	/* Unanchored patterns bumpalong from offset 0 (PCRE2 / grok_exporter behaviour). */
+	int r = pcre2_local_match(gn->reg, ctx->match_data, gn->mctx, gn->jit,
+	                          ctx->line->s, ctx->line->l, 0, PCRE2_NO_UTF_CHECK);
 	carglog(ctx->carg, L_TRACE, "matching line len %zu (r: %d) line %.*s pattern %.*s\n",
 		ctx->line->l, r, 80, ctx->line->s, 80, gn->expanded_match->s);
 
@@ -759,13 +736,14 @@ void grok_handler_callback(void *funcarg, void* arg)
 	if (r >= 0) {
 		carglog(ctx->carg, L_DEBUG, "++++ grok_handler_callback loop ++++\n");
 		ctx->lbl = alligator_ht_init(NULL);
+		const PCRE2_SIZE *ov = pcre2_get_ovector_pointer(ctx->match_data);
 		for (int i = 0; i < gn->namecount; i++) {
 			const unsigned char *entry = (const unsigned char *)gn->nametable + i * gn->name_entry_size;
 			int gnum = (entry[0] << 8) | entry[1];
 			const char *name = (const char *)(entry + 2);
 			if (gnum < 1 || gnum > gn->capturecount)
 				continue;
-			print_named_group(name, strlen(name), ctx->ovector[2 * gnum], ctx->ovector[2 * gnum + 1], ctx);
+			print_named_group(name, strlen(name), ov[2 * gnum], ov[2 * gnum + 1], ctx);
 		}
 
 		/* Only emit metrics for fields that were actually captured on this line.
@@ -886,8 +864,8 @@ void grok_handler_callback(void *funcarg, void* arg)
 			metric_update(pub_name, ctx->lbl, &ctx->value, DATATYPE_DOUBLE, ctx->carg);
 		ctx->lbl = NULL; /* consumed by metric_add / metric_update */
 		}
-	} else if (r != PCRE_ERROR_NOMATCH) {
-		carglog(ctx->carg, L_TRACE, "matching line ERROR: pcre_exec %d\n", r);
+	} else if (r != PCRE2_ERROR_NOMATCH) {
+		carglog(ctx->carg, L_TRACE, "matching line ERROR: pcre2 match %d\n", r);
 	}
 
 	grok_ctx_cleanup(ctx);
@@ -902,12 +880,12 @@ void grok_handler_initial_patterns(void *funcarg, void* arg)
 		string_free(gn->expanded_match);
 		gn->expanded_match = NULL;
 	}
-	if (gn->pcre_extra) {
-		pcre_free_study(gn->pcre_extra);
-		gn->pcre_extra = NULL;
+	if (gn->mctx) {
+		pcre2_local_match_context_free(gn->mctx);
+		gn->mctx = NULL;
 	}
 	if (gn->reg) {
-		pcre_free(gn->reg);
+		pcre2_local_code_free(gn->reg);
 		gn->reg = NULL;
 	}
 	gn->compile_failed = 0;

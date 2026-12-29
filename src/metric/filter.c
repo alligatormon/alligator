@@ -5,7 +5,7 @@
 #include "events/context_arg.h"
 #include "common/logs.h"
 #include "main.h"
-#include <pcre.h>
+#include "common/pcre2_local.h"
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -16,7 +16,7 @@ typedef struct metric_filter_rule
 {
 	char *metric;
 	int match_regexp;
-	pcre *re;
+	pcre2_code *re;
 } metric_filter_rule;
 
 typedef struct metric_filter_label_rule
@@ -24,7 +24,7 @@ typedef struct metric_filter_label_rule
 	char *label;
 	char *value; /* NULL = any value for this label name */
 	int match_regexp;
-	pcre *re;
+	pcre2_code *re;
 } metric_filter_label_rule;
 
 struct metric_filter
@@ -83,7 +83,7 @@ static void metric_filter_rule_clear(metric_filter_rule *r)
 	r->metric = NULL;
 	if (r->re)
 	{
-		pcre_free(r->re);
+		pcre2_local_code_free(r->re);
 		r->re = NULL;
 	}
 }
@@ -98,15 +98,15 @@ static void metric_filter_label_rule_clear(metric_filter_label_rule *r)
 	r->value = NULL;
 	if (r->re)
 	{
-		pcre_free(r->re);
+		pcre2_local_code_free(r->re);
 		r->re = NULL;
 	}
 }
 
 static int metric_filter_rule_init(metric_filter_rule *r, const char *metric, const char *match_type)
 {
-	const char *error = NULL;
-	int erroffset = 0;
+	char errbuf[256];
+	PCRE2_SIZE erroffset = 0;
 
 	memset(r, 0, sizeof(*r));
 	if (!metric || !*metric)
@@ -127,11 +127,11 @@ static int metric_filter_rule_init(metric_filter_rule *r, const char *metric, co
 	if (!r->match_regexp)
 		return 1;
 
-	r->re = pcre_compile(metric, 0, &error, &erroffset, NULL);
+	r->re = pcre2_local_compile(metric, 0, 0, errbuf, sizeof(errbuf), &erroffset, NULL);
 	if (!r->re)
 	{
-		glog(L_WARN, "metric_filter: pcre_compile failed for '%s' at offset %d: %s (rule skipped)\n",
-			metric, erroffset, error ? error : "unknown");
+		glog(L_WARN, "metric_filter: pcre2 compile failed for '%s' at offset %zu: %s (rule skipped)\n",
+			metric, (size_t)erroffset, errbuf[0] ? errbuf : "unknown");
 		free(r->metric);
 		r->metric = NULL;
 		r->match_regexp = 0;
@@ -143,8 +143,8 @@ static int metric_filter_rule_init(metric_filter_rule *r, const char *metric, co
 static int metric_filter_label_rule_init(metric_filter_label_rule *r, const char *label,
 	const char *value, const char *match_type)
 {
-	const char *error = NULL;
-	int erroffset = 0;
+	char errbuf[256];
+	PCRE2_SIZE erroffset = 0;
 
 	memset(r, 0, sizeof(*r));
 	if (!label || !*label)
@@ -176,11 +176,11 @@ static int metric_filter_label_rule_init(metric_filter_label_rule *r, const char
 	if (!r->match_regexp || !r->value)
 		return 1;
 
-	r->re = pcre_compile(r->value, 0, &error, &erroffset, NULL);
+	r->re = pcre2_local_compile(r->value, 0, 0, errbuf, sizeof(errbuf), &erroffset, NULL);
 	if (!r->re)
 	{
-		glog(L_WARN, "metric_filter: pcre_compile failed for label '%s' value '%s' at offset %d: %s (rule skipped)\n",
-			label, r->value, erroffset, error ? error : "unknown");
+		glog(L_WARN, "metric_filter: pcre2 compile failed for label '%s' value '%s' at offset %zu: %s (rule skipped)\n",
+			label, r->value, (size_t)erroffset, errbuf[0] ? errbuf : "unknown");
 		metric_filter_label_rule_clear(r);
 		return 0;
 	}
@@ -377,9 +377,11 @@ static int metric_filter_rule_matches(const metric_filter_rule *r, const char *n
 
 	if (r->re)
 	{
-		int ovector[30];
 		const char *v = name ? name : "";
-		return pcre_exec(r->re, NULL, v, (int)strlen(v), 0, 0, ovector, 30) >= 0;
+		pcre2_match_data *md = pcre2_local_match_data(r->re);
+		int rc = md ? pcre2_local_match(r->re, md, NULL, 0, v, strlen(v), 0, 0) : PCRE2_ERROR_NOMATCH;
+		pcre2_local_match_data_free(md);
+		return rc >= 0;
 	}
 
 	return metric_transform_match_pattern(name, r->metric, 1);
@@ -399,9 +401,11 @@ static int metric_filter_value_matches(const metric_filter_label_rule *r, const 
 
 	if (r->re)
 	{
-		int ovector[30];
 		const char *v = value ? value : "";
-		return pcre_exec(r->re, NULL, v, (int)strlen(v), 0, 0, ovector, 30) >= 0;
+		pcre2_match_data *md = pcre2_local_match_data(r->re);
+		int rc = md ? pcre2_local_match(r->re, md, NULL, 0, v, strlen(v), 0, 0) : PCRE2_ERROR_NOMATCH;
+		pcre2_local_match_data_free(md);
+		return rc >= 0;
 	}
 
 	return metric_transform_match_pattern(value, r->value, 1);

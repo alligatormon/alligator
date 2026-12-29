@@ -4,6 +4,7 @@
 #include "main.h"
 #include "common/logs.h"
 #include "dstructures/ht.h"
+#include "common/pcre2_local.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <stdarg.h>
@@ -64,23 +65,28 @@ static void metric_transform_trace_regex_step(context_arg *carg, action_node *an
 		return;
 
 	if (!after) {
-		const char *err = NULL;
-		int erroffset = 0;
-		pcre *re = pcre_compile(regex, 0, &err, &erroffset, NULL);
+		char errbuf[256];
+		PCRE2_SIZE erroffset = 0;
+		pcre2_code *re = pcre2_local_compile(regex, 0, 0, errbuf, sizeof(errbuf), &erroffset, NULL);
 		if (!re) {
 			metric_transform_trace(carg, an,
-			    "metricstransform: metric '%s' label '%s' step %zu COMPILE ERROR at %d: %s (regex '%s')\n",
+			    "metricstransform: metric '%s' label '%s' step %zu COMPILE ERROR at %zu: %s (regex '%s')\n",
 			    metric_name ? metric_name : "?",
 			    label_name ? label_name : "?",
-			    step, erroffset, err ? err : "?", regex);
+			    step, (size_t)erroffset, errbuf[0] ? errbuf : "?", regex);
 			return;
 		}
 
-		int ovector[90];
-		int rc = pcre_exec(re, NULL, before, (int)strlen(before), 0, 0, ovector, 90);
-		pcre_free(re);
+		pcre2_match_data *md = pcre2_local_match_data(re);
+		if (!md) {
+			pcre2_local_code_free(re);
+			return;
+		}
+		int rc = pcre2_local_match(re, md, NULL, 0, before, strlen(before), 0, 0);
+		pcre2_local_match_data_free(md);
+		pcre2_local_code_free(re);
 
-		if (rc == PCRE_ERROR_NOMATCH)
+		if (rc == PCRE2_ERROR_NOMATCH)
 			metric_transform_trace(carg, an,
 			    "metricstransform: metric '%s' label '%s' step %zu NO MATCH regex '%s' repl '%s' value '%s'\n",
 			    metric_name ? metric_name : "?",
@@ -139,7 +145,7 @@ static int metric_transform_append(char **dst, size_t *len, size_t *cap, const c
     return 1;
 }
 
-char* metric_transform_name_pattern(char *name, char *pattern, char *replacement, pcre **compiled, context_arg *carg, action_node *an)
+char* metric_transform_name_pattern(char *name, char *pattern, char *replacement, pcre2_code **compiled, context_arg *carg, action_node *an)
 {
     if (!name)
         return NULL;
@@ -154,18 +160,12 @@ char* metric_transform_name_pattern(char *name, char *pattern, char *replacement
 
     strcpy(new_name, name);
 
-    pcre *re = compiled ? *compiled : NULL;
+    pcre2_code *re = compiled ? *compiled : NULL;
     if (!re)
     {
-        const char *error = NULL;
-        int erroffset = 0;
-        re = pcre_compile(
-            pattern,
-            0,
-            &error,
-            &erroffset,
-            NULL
-        );
+        char errbuf[256];
+        PCRE2_SIZE erroffset = 0;
+        re = pcre2_local_compile(pattern, 0, 0, errbuf, sizeof(errbuf), &erroffset, NULL);
         if (compiled)
             *compiled = re;
     }
@@ -173,16 +173,25 @@ char* metric_transform_name_pattern(char *name, char *pattern, char *replacement
     if (!re)
         return new_name;
 
-    int ovector[90];
-    int rc = pcre_exec(re, NULL, name, name_len, 0, 0, ovector, 90);
-    if (rc < 0)
+    pcre2_match_data *md = pcre2_local_match_data(re);
+    if (!md)
         return new_name;
+    int rc = pcre2_local_match(re, md, NULL, 0, name, name_len, 0, 0);
+    if (rc < 0)
+    {
+        pcre2_local_match_data_free(md);
+        return new_name;
+    }
+    const PCRE2_SIZE *ov = pcre2_get_ovector_pointer(md);
 
     size_t result_len = 0;
     size_t result_cap = name_len + 1;
     char *result = malloc(result_cap);
     if (!result)
+    {
+        pcre2_local_match_data_free(md);
         return new_name;
+    }
     result[0] = '\0';
 
     size_t replacement_len = strlen(replacement);
@@ -201,13 +210,14 @@ char* metric_transform_name_pattern(char *name, char *pattern, char *replacement
 
             if ((rc == 0 && group == 0) || (rc > 0 && group < rc))
             {
-                int start = ovector[group * 2];
-                int end = ovector[group * 2 + 1];
-                if (start >= 0 && end >= start)
+                PCRE2_SIZE start = ov[group * 2];
+                PCRE2_SIZE end = ov[group * 2 + 1];
+                if (start != PCRE2_UNSET && end != PCRE2_UNSET && end >= start)
                 {
                     if (!metric_transform_append(&result, &result_len, &result_cap, name + start, (size_t)(end - start)))
                     {
                         free(result);
+                        pcre2_local_match_data_free(md);
                         return new_name;
                     }
                 }
@@ -220,12 +230,14 @@ char* metric_transform_name_pattern(char *name, char *pattern, char *replacement
         if (!metric_transform_append(&result, &result_len, &result_cap, replacement + i, 1))
         {
             free(result);
+            pcre2_local_match_data_free(md);
             return new_name;
         }
     }
 
     if (strcmp(name, result) != 0)
         metric_transform_info(carg, an, "metricstransform: metric name '%s' -> '%s'\n", name, result);
+    pcre2_local_match_data_free(md);
     free(new_name);
     return result;
 }
@@ -353,19 +365,20 @@ int metric_transform_match_pattern(const char *value, const char *pattern, int r
     if (!regexp)
         return !strcmp(value, pattern);
 
-    const char *error = NULL;
-    int erroffset = 0;
-    pcre *re = pcre_compile(pattern, 0, &error, &erroffset, NULL);
+    char errbuf[256];
+    PCRE2_SIZE erroffset = 0;
+    pcre2_code *re = pcre2_local_compile(pattern, 0, 0, errbuf, sizeof(errbuf), &erroffset, NULL);
     if (!re)
         return 0;
 
-    int ovector[30];
-    int rc = pcre_exec(re, NULL, value, (int)strlen(value), 0, 0, ovector, 30);
-    pcre_free(re);
+    pcre2_match_data *md = pcre2_local_match_data(re);
+    int rc = md ? pcre2_local_match(re, md, NULL, 0, value, strlen(value), 0, 0) : PCRE2_ERROR_NOMATCH;
+    pcre2_local_match_data_free(md);
+    pcre2_local_code_free(re);
     return rc >= 0;
 }
 
-static char* metric_transform_replace_groups(const char *source, const int *ovector, int rc, const char *replacement)
+static char* metric_transform_replace_groups(const char *source, const PCRE2_SIZE *ovector, int rc, const char *replacement)
 {
     size_t source_len = source ? strlen(source) : 0;
     if (!replacement)
@@ -394,9 +407,9 @@ static char* metric_transform_replace_groups(const char *source, const int *ovec
 
             if (group < rc)
             {
-                int start = ovector[group * 2];
-                int end = ovector[group * 2 + 1];
-                if (start >= 0 && end >= start)
+                PCRE2_SIZE start = ovector[group * 2];
+                PCRE2_SIZE end = ovector[group * 2 + 1];
+                if (start != PCRE2_UNSET && end != PCRE2_UNSET && end >= start)
                 {
                     if (!metric_transform_append(&out, &out_len, &out_cap, source + start, (size_t)(end - start)))
                     {
@@ -424,25 +437,33 @@ static char* metric_transform_replace_regex_once(const char *value, const char *
     if (!value || !regex)
         return NULL;
 
-    const char *error = NULL;
-    int erroffset = 0;
-    pcre *re = pcre_compile(regex, 0, &error, &erroffset, NULL);
+    char errbuf[256];
+    PCRE2_SIZE erroffset = 0;
+    pcre2_code *re = pcre2_local_compile(regex, 0, 0, errbuf, sizeof(errbuf), &erroffset, NULL);
     if (!re)
         return NULL;
 
-    int ovector[90];
-    int val_len = (int)strlen(value);
-    int rc = pcre_exec(re, NULL, value, val_len, 0, 0, ovector, 90);
-    if (rc < 0)
+    pcre2_match_data *md = pcre2_local_match_data(re);
+    if (!md)
     {
-        pcre_free(re);
+        pcre2_local_code_free(re);
         return NULL;
     }
+    int val_len = (int)strlen(value);
+    int rc = pcre2_local_match(re, md, NULL, 0, value, val_len, 0, 0);
+    if (rc < 0)
+    {
+        pcre2_local_match_data_free(md);
+        pcre2_local_code_free(re);
+        return NULL;
+    }
+    const PCRE2_SIZE *ov = pcre2_get_ovector_pointer(md);
 
-    char *replacement_text = metric_transform_replace_groups(value, ovector, rc, replacement);
+    char *replacement_text = metric_transform_replace_groups(value, ov, rc, replacement);
     if (!replacement_text)
     {
-        pcre_free(re);
+        pcre2_local_match_data_free(md);
+        pcre2_local_code_free(re);
         return NULL;
     }
 
@@ -451,18 +472,20 @@ static char* metric_transform_replace_regex_once(const char *value, const char *
     if (!out)
     {
         free(replacement_text);
-        pcre_free(re);
+        pcre2_local_match_data_free(md);
+        pcre2_local_code_free(re);
         return NULL;
     }
 
-    int start = ovector[0];
-    int end = ovector[1];
+    PCRE2_SIZE start = ov[0];
+    PCRE2_SIZE end = ov[1];
     memcpy(out, value, (size_t)start);
     strcat(out, replacement_text);
     strcat(out, value + end);
 
     free(replacement_text);
-    pcre_free(re);
+    pcre2_local_match_data_free(md);
+    pcre2_local_code_free(re);
     return out;
 }
 
@@ -475,9 +498,9 @@ static char* metric_transform_replace_regex_all(const char *value, const char *r
     if (!current)
         return NULL;
 
-    const char *error = NULL;
-    int erroffset = 0;
-    pcre *re = pcre_compile(regex, 0, &error, &erroffset, NULL);
+    char errbuf[256];
+    PCRE2_SIZE erroffset = 0;
+    pcre2_code *re = pcre2_local_compile(regex, 0, 0, errbuf, sizeof(errbuf), &erroffset, NULL);
     if (!re)
     {
         free(current);
@@ -487,40 +510,69 @@ static char* metric_transform_replace_regex_all(const char *value, const char *r
     int startoffset = 0;
     for (int guard = 0; guard < 10000; ++guard)
     {
-        int ovector[90];
-        int val_len = (int)strlen(current);
-        if (startoffset > val_len)
+        pcre2_match_data *md = pcre2_local_match_data(re);
+        if (!md)
             break;
+        size_t val_len = strlen(current);
+        if ((PCRE2_SIZE)startoffset > val_len)
+        {
+            pcre2_local_match_data_free(md);
+            break;
+        }
 
-        int rc = pcre_exec(re, NULL, current, val_len, startoffset, 0, ovector, 90);
+        int rc = pcre2_local_match(re, md, NULL, 0, current, val_len, startoffset, 0);
         if (rc < 0)
+        {
+            pcre2_local_match_data_free(md);
             break;
+        }
+        const PCRE2_SIZE *ov = pcre2_get_ovector_pointer(md);
 
-        char *replacement_text = metric_transform_replace_groups(current, ovector, rc, replacement);
+        char *replacement_text = metric_transform_replace_groups(current, ov, rc, replacement);
         if (!replacement_text)
+        {
+            pcre2_local_match_data_free(md);
             break;
+        }
 
         size_t out_cap = strlen(current) + strlen(replacement_text) + 1;
         char *out = calloc(1, out_cap);
         if (!out)
         {
             free(replacement_text);
+            pcre2_local_match_data_free(md);
             break;
         }
 
-        int start = ovector[0];
-        int end = ovector[1];
+        PCRE2_SIZE start = ov[0];
+        PCRE2_SIZE end = ov[1];
+        int empty_match = (start == end);
+        size_t repl_len = strlen(replacement_text);
         memcpy(out, current, (size_t)start);
         strcat(out, replacement_text);
         strcat(out, current + end);
 
-        startoffset = start + (int)strlen(replacement_text);
+        if (empty_match && (size_t)end >= val_len)
+        {
+            free(replacement_text);
+            free(current);
+            current = out;
+            pcre2_local_match_data_free(md);
+            break;
+        }
+
+        if (empty_match)
+            startoffset = (int)(start + repl_len + 1);
+        else
+            startoffset = (int)(start + repl_len);
+
         free(replacement_text);
         free(current);
         current = out;
+        pcre2_local_match_data_free(md);
     }
 
-    pcre_free(re);
+    pcre2_local_code_free(re);
     return current;
 }
 

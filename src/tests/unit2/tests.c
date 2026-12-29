@@ -422,6 +422,7 @@ gld_done:
 #include "maglev.h"
 #include "dns.h"
 #include "grok.h"
+#include "pcre2_local.h"
 #include "oneshot_await.h"
 #include "proxy.h"
 #include <sys/socket.h>
@@ -3567,6 +3568,25 @@ static void test_metric_transform_extended_paths(void)
     json_decref(mtx);
 }
 
+static void test_metric_transform_replace_all_empty_match(void)
+{
+    json_error_t error;
+    json_t *mtx = json_loads(
+        "{\"transforms\":[{\"include\":\"ut_xform_empty\",\"match_type\":\"strict\","
+        "\"operations\":[{\"action\":\"update_label\",\"label\":\"v\","
+        "\"value_actions\":[{\"regex\":\"x*\",\"replacement\":\"Y\",\"replace_all\":true}]}]}]}",
+        0, &error);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, mtx);
+
+    char *nv = metric_transform_label_value("ut_xform_empty", NULL, "v", "a", mtx, NULL, NULL);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, nv);
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "YaY", nv);
+
+    if (nv)
+        free(nv);
+    json_decref(mtx);
+}
+
 static int ut_x509_fs_compare(const void *arg, const void *obj)
 {
     return strcmp((char *)arg, ((x509_fs_t *)obj)->name);
@@ -3602,7 +3622,7 @@ static void test_metric_str_build_scrape_transforms(void)
     assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, strstr(om->s, "# HELP x509_cert_expire_days") != NULL);
 
     if (carg.metric_name_transform_compiled)
-        pcre_free(carg.metric_name_transform_compiled);
+        pcre2_local_code_free(carg.metric_name_transform_compiled);
     labels_hash_free(carg.labels);
     json_decref(mtx);
     string_free(om);
@@ -3991,7 +4011,7 @@ static void test_serialize_name_transform_no_self_deadlock(void)
     query_context_free(mqc);
 
     if (an.metric_name_transform_compiled)
-        pcre_free(an.metric_name_transform_compiled);
+        pcre2_local_code_free(an.metric_name_transform_compiled);
     free(ac->system_carg);
     ac->system_carg = saved_system_carg;
     ac->log_level = saved_log;
@@ -4025,7 +4045,7 @@ static void test_metric_str_build_name_transform_no_self_deadlock(void)
     string_free(om);
 
     if (carg.metric_name_transform_compiled)
-        pcre_free(carg.metric_name_transform_compiled);
+        pcre2_local_code_free(carg.metric_name_transform_compiled);
     free(ac->system_carg);
     ac->system_carg = saved_system_carg;
     ac->log_level = saved_log;
@@ -6659,6 +6679,7 @@ static void run_helpers_and_events_suites(void)
     test_match_rules_hash_paths();
     test_http_common_helpers();
     test_match_rules_regex_paths();
+    test_pcre2_local_helpers();
     test_cadvisor_field_token_bounds();
     test_query_except_parse_match_dump();
     test_config_hashfunc_serialization();
@@ -6806,6 +6827,7 @@ static void run_helpers_and_events_suites(void)
     test_labels_cmp_and_cat_paths();
     test_metric_transform_paths();
     test_metric_transform_extended_paths();
+    test_metric_transform_replace_all_empty_match();
     test_metric_str_build_scrape_transforms();
     test_x509_probe_inherits_ttl();
     test_x509_system_probe_query_add_label();

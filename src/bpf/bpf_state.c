@@ -5,7 +5,7 @@
 #include "metric/labels.h"
 #include "metric/metric_types.h"
 #include "dstructures/ht.h"
-#include <pcre.h>
+#include "common/pcre2_local.h"
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -92,8 +92,9 @@ struct cap_row {
 };
 
 struct cap_prog {
-	pcre *re;
-	pcre_extra *extra;
+	pcre2_code *re;
+	pcre2_match_context *mctx;
+	uint8_t jit;
 	int namecount;
 	int name_entry_size;
 	const unsigned char *nametable;
@@ -666,10 +667,10 @@ static void cap_reset(void)
 	int i;
 
 	for (i = 0; i < BPF_PROBE_SLOTS; i++) {
-		if (cap_prog[i].extra)
-			pcre_free_study(cap_prog[i].extra);
+		if (cap_prog[i].mctx)
+			pcre2_local_match_context_free(cap_prog[i].mctx);
 		if (cap_prog[i].re)
-			pcre_free(cap_prog[i].re);
+			pcre2_local_code_free(cap_prog[i].re);
 	}
 	memset(cap_prog, 0, sizeof(cap_prog));
 	memset(cap_rows, 0, sizeof(cap_rows));
@@ -833,40 +834,52 @@ static int cap_buf(const struct bpf_capture_event *ev, int arg_index, const char
 /* Returns named-group count, -1 on no match, -2 on a PCRE error. Length is explicit. */
 static int cap_groups(const struct cap_prog *pg, const char *buf, int blen, struct cap_lab *lab, int *clipped)
 {
-	int ovector[60];
 	int rc, i, nl;
 
 	if (!pg || !pg->re || !buf || blen < 0)
 		return -2;
 	if (blen > BPF_CAPTURE_MAX)
 		blen = BPF_CAPTURE_MAX;
-	rc = pcre_exec(pg->re, pg->extra, buf, blen, 0, 0, ovector, 60);
-	if (rc == PCRE_ERROR_NOMATCH)
-		return -1;
-	if (rc <= 0)
+	pcre2_match_data *md = pcre2_local_match_data(pg->re);
+	if (!md)
 		return -2;
-	nl = 0;
-	if (!pg->nametable || pg->namecount <= 0 || pg->name_entry_size <= 2)
-		return 0;
-	for (i = 0; i < pg->namecount && nl < BPF_CAP_LABELS; i++) {
-		const unsigned char *ent = pg->nametable + (size_t)i * (size_t)pg->name_entry_size;
-		int num = (ent[0] << 8) | ent[1];
-		const char *gname = (const char *)(ent + 2);
-		int s, e;
-		if (num < 0 || num >= rc)
-			continue;
-		s = ovector[2 * num];
-		e = ovector[2 * num + 1];
-		if (s < 0 || e < s || s > blen)
-			continue;
-		if (e > blen)
-			e = blen;
-		if (!label_name_ok(gname))
-			continue;
-		copy_cap(lab[nl].k, sizeof(lab[nl].k), gname);
-		copy_span(lab[nl].v, sizeof(lab[nl].v), buf + s, e - s, clipped);
-		nl++;
+	rc = pcre2_local_match(pg->re, md, pg->mctx, pg->jit, buf, (PCRE2_SIZE)blen, 0, 0);
+	if (rc == PCRE2_ERROR_NOMATCH) {
+		pcre2_local_match_data_free(md);
+		return -1;
 	}
+	if (rc <= 0) {
+		pcre2_local_match_data_free(md);
+		return -2;
+	}
+	nl = 0;
+	if (!pg->nametable || pg->namecount <= 0 || pg->name_entry_size <= 2) {
+		pcre2_local_match_data_free(md);
+		return 0;
+	}
+	{
+		const PCRE2_SIZE *ov = pcre2_local_get_ovector_pointer(md);
+		for (i = 0; i < pg->namecount && nl < BPF_CAP_LABELS; i++) {
+			const unsigned char *ent = pg->nametable + (size_t)i * (size_t)pg->name_entry_size;
+			int num = (ent[0] << 8) | ent[1];
+			const char *gname = (const char *)(ent + 2);
+			PCRE2_SIZE s, e;
+			if (num < 0 || num >= rc)
+				continue;
+			s = ov[2 * num];
+			e = ov[2 * num + 1];
+			if (s == PCRE2_UNSET || e == PCRE2_UNSET || e < s || s > (PCRE2_SIZE)blen)
+				continue;
+			if (e > (PCRE2_SIZE)blen)
+				e = blen;
+			if (!label_name_ok(gname))
+				continue;
+			copy_cap(lab[nl].k, sizeof(lab[nl].k), gname);
+			copy_span(lab[nl].v, sizeof(lab[nl].v), buf + s, e - s, clipped);
+			nl++;
+		}
+	}
+	pcre2_local_match_data_free(md);
 	return nl;
 }
 
@@ -1057,53 +1070,39 @@ static void cap_compile(void)
 	int i;
 
 	for (i = 0; i < probe_n && i < BPF_PROBE_SLOTS; i++) {
-		const char *err = NULL;
-		const char *study_err = NULL;
-		int off = 0;
-		int nc = 0;
-		int esz = 0;
+		char errbuf[256];
+		PCRE2_SIZE off = 0;
+		int jit_active = 0;
+		uint32_t nc = 0;
+		uint32_t esz = 0;
 		const unsigned char *nt = NULL;
 
 		if (probes[i].mode != BPF_MODE_CAPTURE || !probes[i].regex_pattern[0])
 			continue;
-		cap_prog[i].re = pcre_compile(probes[i].regex_pattern, 0, &err, &off, NULL);
+		cap_prog[i].re = pcre2_local_compile(probes[i].regex_pattern, 0, 1,
+			errbuf, sizeof(errbuf), &off, &jit_active);
 		if (!cap_prog[i].re) {
-			glog(L_WARN, "bpf: probe '%s' regex failed at %d: %s\n",
-				probes[i].name, off, err ? err : "?");
+			glog(L_WARN, "bpf: probe '%s' regex failed at %zu: %s\n",
+				probes[i].name, (size_t)off, errbuf[0] ? errbuf : "?");
 			continue;
 		}
-#ifdef PCRE_STUDY_JIT_COMPILE
-		cap_prog[i].extra = pcre_study(cap_prog[i].re, PCRE_STUDY_JIT_COMPILE, &study_err);
-#else
-		cap_prog[i].extra = pcre_study(cap_prog[i].re, 0, &study_err);
-#endif
-		if (study_err)
-			glog(L_WARN, "bpf: probe '%s' regex study: %s\n", probes[i].name, study_err);
-#if defined(PCRE_EXTRA_MATCH_LIMIT)
-		if (cap_prog[i].extra) {
-			cap_prog[i].extra->flags |= PCRE_EXTRA_MATCH_LIMIT;
-			cap_prog[i].extra->match_limit = BPF_PCRE_MATCH_LIMIT;
-		}
-#endif
-#if defined(PCRE_EXTRA_MATCH_LIMIT_RECURSION)
-		if (cap_prog[i].extra) {
-			cap_prog[i].extra->flags |= PCRE_EXTRA_MATCH_LIMIT_RECURSION;
-			cap_prog[i].extra->match_limit_recursion = BPF_PCRE_MATCH_LIMIT;
-		}
-#endif
-		if (pcre_fullinfo(cap_prog[i].re, cap_prog[i].extra, PCRE_INFO_NAMECOUNT, &nc) < 0)
+		cap_prog[i].jit = (uint8_t)jit_active;
+		cap_prog[i].mctx = pcre2_local_match_context();
+		if (cap_prog[i].mctx)
+			pcre2_local_match_context_set_limit(cap_prog[i].mctx, BPF_PCRE_MATCH_LIMIT);
+		if (pcre2_pattern_info(cap_prog[i].re, PCRE2_INFO_NAMECOUNT, &nc) < 0)
 			nc = 0;
-		if (pcre_fullinfo(cap_prog[i].re, cap_prog[i].extra, PCRE_INFO_NAMEENTRYSIZE, &esz) < 0)
+		if (pcre2_pattern_info(cap_prog[i].re, PCRE2_INFO_NAMEENTRYSIZE, &esz) < 0)
 			esz = 0;
-		if (pcre_fullinfo(cap_prog[i].re, cap_prog[i].extra, PCRE_INFO_NAMETABLE, &nt) < 0)
+		if (pcre2_pattern_info(cap_prog[i].re, PCRE2_INFO_NAMETABLE, &nt) < 0)
 			nt = NULL;
-		cap_prog[i].namecount = nc;
-		cap_prog[i].name_entry_size = esz;
+		cap_prog[i].namecount = (int)nc;
+		cap_prog[i].name_entry_size = (int)esz;
 		cap_prog[i].nametable = nt;
-		cap_warn_secret_groups(probes[i].name, nt, nc, esz);
-		if (nc > BPF_CAP_LABELS)
+		cap_warn_secret_groups(probes[i].name, nt, (int)nc, (int)esz);
+		if ((int)nc > BPF_CAP_LABELS)
 			glog(L_WARN, "bpf: probe '%s' regex has %d named groups; %d become labels\n",
-				probes[i].name, nc, BPF_CAP_LABELS);
+				probes[i].name, (int)nc, BPF_CAP_LABELS);
 	}
 }
 

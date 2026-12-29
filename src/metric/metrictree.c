@@ -11,7 +11,7 @@
 #include <limits.h>
 #include <stdlib.h>
 #include <math.h>
-#include <pcre.h>
+#include "common/pcre2_local.h"
 //#define EXPIRE_DEFAULT_SECONDS 300
 
 /* Nest covers every metrictree rwlock hold on this thread. log_channel_account
@@ -806,10 +806,11 @@ static int metrictree_query_name_ok(labels_t *node_labels, labels_t *query_label
 		return 0;
 	if (mqc && mqc->name_re)
 	{
-		pcre *re = mqc->name_re;
+		pcre2_code *re = mqc->name_re;
 		const char *n = (node_labels && node_labels->key) ? node_labels->key : "";
-		int ovector[30];
-		int rc = pcre_exec(re, NULL, n, (int)strlen(n), 0, 0, ovector, 30);
+		pcre2_match_data *md = pcre2_local_match_data(re);
+		int rc = md ? pcre2_local_match(re, md, NULL, 0, n, strlen(n), 0, 0) : PCRE2_ERROR_NOMATCH;
+		pcre2_local_match_data_free(md);
 		int matched = rc >= 0;
 		return mqc->name_re_neg ? !matched : matched;
 	}

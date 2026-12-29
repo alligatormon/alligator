@@ -1,7 +1,7 @@
 #pragma once
 #include <stdio.h>
 #include <inttypes.h>
-#include <pcre.h>
+#include "common/pcre2_local.h"
 #include "dstructures/ht.h"
 #include <jansson.h>
 #include "common/strlcpy.h"
@@ -42,9 +42,9 @@ typedef struct match_string {
 typedef struct regex_list {
 	char *name;
 	uint64_t count;
-	pcre *re_compiled;
-	pcre_extra *pcre_extra;
-	pcre_jit_stack *jstack;
+	pcre2_code *re_compiled;
+	/* 1 when re_compiled has JIT compilation active. */
+	int jit;
 	struct regex_list *next;
 } regex_list;
 
