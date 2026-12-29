@@ -273,7 +273,7 @@ action {
 
 `metric_name_transform_pattern` and `metric_name_transform_replacement` define rules for transforming metric names before metrics are exported via an action.
 
-- `metric_name_transform_pattern`: Specifies a regular expression (PCRE syntax) that matches metric names. It is used to identify all or part of metric names that should be rewritten or normalized. Only the **first** match in each name is used.
+- `metric_name_transform_pattern`: Specifies a regular expression that matches metric names. It is used to identify all or part of metric names that should be rewritten or normalized. Only the **first** match in each name is used.
 
 - `metric_name_transform_replacement`: Specifies a replacement string for renaming metric names. It can use `$1`, `$2`, ... to insert text from the corresponding capturing groups in the `metric_name_transform_pattern`.
 

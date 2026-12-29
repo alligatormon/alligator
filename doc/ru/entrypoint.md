@@ -85,7 +85,7 @@ entrypoint {
     metric_aggregation [off|count]; # for counting histograms and counter datatypes as aggregation gateway
     format [openmetrics|prometheus]; # metrics exposition format for prometheus handler (default: openmetrics)
     add_label <name>:<value>;
-    metric_name_transform_pattern <pcre>;
+    metric_name_transform_pattern <regex>;
     metric_name_transform_replacement <string>;
     metricstransform { ... };
     metric_filter {
@@ -659,12 +659,12 @@ entrypoint {
 
 Семантика (порядок; exclude побеждает):
 
-1. Нет `metric_filter` / пустые или все невалидные правила → принимать все. Невалидный PCRE пропускается при компиляции (WARN); если валидных не осталось — фильтр очищается.
+1. Нет `metric_filter` / пустые или все невалидные правила → принимать все. Невалидное регулярное выражение пропускается при компиляции (WARN); если валидных не осталось — фильтр очищается.
 2. **Name include**: если есть `include` → имя должно совпасть ≥1.
 3. **Label include**: если есть `include_label` → sample должен совпасть ≥1 (label присутствует; если у правила есть value — value должен совпасть `strict`/`regexp`; без value или пустая строка ≡ любое значение этого label name).
 4. **Name exclude**: совпадение с `exclude` → drop.
 5. **Label exclude**: любой label sample совпал с любым `exclude_label` → drop.
-6. `match_type`: `strict` или `regexp` / `regex` (PCRE), как у [`metricstransform`](#metricstransform). Без `match_type` — `strict`. Неизвестные значения — как `strict` (WARN). NULL / пустые sample labels → label include падает, если правила есть; label exclude — no-op.
+6. `match_type`: `strict` или `regexp` / `regex`, как у [`metricstransform`](#metricstransform). Без `match_type` — `strict`. Неизвестные значения — как `strict` (WARN). NULL / пустые sample labels → label include падает, если правила есть; label exclude — no-op.
 
 Системные метрики не фильтруются, пока опция явно не задана на system-контексте. Outbound / action — вне scope. Legacy entrypoint `reject` удалён: JSON-ключ `reject` или plain-ключевое слово `reject` игнорируется с WARN — мигрируйте на `exclude_label`. Labels из URI pushgateway больше не обрывают весь URI при reject; фильтрация — per-sample на `metric_add` / `metric_update`.
 
@@ -757,7 +757,7 @@ entrypoint {
 По умолчанию: -\
 Множественное: нет
 
-PCRE-перепись **имён метрик на Prometheus/OpenMetrics scrape** (`GET /`). Сохранённые имена не меняются (PromQL по-прежнему использует исходные имена). Заголовки `# HELP` / `# TYPE` используют export-имя; type metadata берётся из сохранённого имени, если у export-имени нет family record.
+Regex-перепись **имён метрик на Prometheus/OpenMetrics scrape** (`GET /`). Сохранённые имена не меняются (PromQL по-прежнему использует исходные имена). Заголовки `# HELP` / `# TYPE` используют export-имя; type metadata берётся из сохранённого имени, если у export-имени нет family record.
 
 Та же семантика `$1`, что у [action](https://github.com/alligatormon/alligator/blob/master/doc/action.md) name transform.
 

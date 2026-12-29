@@ -42,10 +42,10 @@ Alligator-only query keys (not passed to librdkafka), same meaning as kafka_expo
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `topic_filter` | `.*` | PCRE: topics to include |
-| `topic_exclude` | `^$` | PCRE: topics to skip |
-| `group_filter` | `.*` | PCRE: consumer groups to include |
-| `group_exclude` | `^$` | PCRE: consumer groups to skip |
+| `topic_filter` | `.*` | Regex: topics to include |
+| `topic_exclude` | `^$` | Regex: topics to skip |
+| `group_filter` | `.*` | Regex: consumer groups to include |
+| `group_exclude` | `^$` | Regex: consumer groups to skip |
 
 ```
 aggregate {

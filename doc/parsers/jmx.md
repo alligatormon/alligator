@@ -84,7 +84,7 @@ Each rule may set:
 
 | Field | Meaning |
 |-------|---------|
-| `pattern` | PCRE regular expression, at most 512 bytes. Required when `name` is set. |
+| `pattern` | Regular expression, at most 512 bytes. Required when `name` is set. |
 | `name` | Metric name. `$0` … `$9` are replaced with capture groups. The result is sanitized to a Prometheus name. |
 | `help` | Metric help. Requires `name`. |
 | `type` | `counter` or `gauge`. Any other value is untyped. |
@@ -103,7 +103,7 @@ domain<properties><item>attribute: value
 
 For `java.lang:type=Memory` and `HeapMemoryUsage.used`, the input is `java.lang<type=Memory><used>HeapMemoryUsage: 1234`. A pattern written for `HeapMemoryUsage: ` does not match that input, because the item sits between the properties and the attribute. Match the item explicitly, for example `java.lang<type=Memory><used>HeapMemoryUsage: (.*)`.
 
-Pattern matching stops after a fixed PCRE match limit. The match input is capped at 2048 bytes.
+Pattern matching stops after a fixed match limit. The match input is capped at 2048 bytes.
 
 This is a documented subset of Prometheus JMX Exporter 1.7.0 rules. YAML rule files are not loaded. A rule `name` still replaces the metric name.
 

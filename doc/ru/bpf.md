@@ -236,11 +236,11 @@ JSON для одного kprobe:
 
 ## Capture mode
 
-`mode capture;` вешает отдельные capture-программы (`generic_kprobe_capture`, `generic_kretprobe_capture`, `generic_uprobe_capture`, `generic_uretprobe_capture`), а не программы count и latency. Каждый вызов копирует один буфер в ring buffer на 1MiB. Userspace гоняет PCRE2 (8-bit) по этому буферу. Именованные группы становятся Prometheus labels. Регулярное выражение не компилируется в eBPF, поток байт не склеивается: каждый `read`/`write` — отдельное событие. Кусок сообщения, который не совпал, отбрасывается.
+`mode capture;` вешает отдельные capture-программы (`generic_kprobe_capture`, `generic_kretprobe_capture`, `generic_uprobe_capture`, `generic_uretprobe_capture`), а не программы count и latency. Каждый вызов копирует один буфер в ring buffer на 1MiB. Userspace гоняет регулярное выражение по этому буферу. Именованные группы становятся Prometheus labels. Регулярное выражение не компилируется в eBPF, поток байт не склеивается: каждый `read`/`write` — отдельное событие. Кусок сообщения, который не совпал, отбрасывается.
 
 Это не HTTP- и не TLS-парсер. OpenSSL ниже — пример разницы между аргументами на входе и буфером на возврате. Строки `curl -v` вроде `GET / HTTP/2` — логические; при HTTP/2 в `SSL_write` / `SSL_read` лежат client connection preface и бинарные фреймы (SETTINGS, HEADERS с HPACK и т.д.), а не ASCII request/status line.
 
-Шаблоны на write ниже ловят либо HTTP/2 client preface (`PRI * HTTP/2.0…`, label `h2`), либо строку запроса HTTP/1.x (`method`, `path`, `version`). На read — status line HTTP/1.x либо тот же preface, если peer когда-либо шлёт его на чтении (серверы обычно не шлют; status ответа HTTP/2 в HPACK HEADERS и здесь не извлекается). SETTINGS, WINDOW_UPDATE, HEADERS и куски тела по-прежнему дают `regex_nomatch`. Имена named groups в одном pattern должны быть уникальны: повтор имени (например `http_version` в обеих альтернативах) ломает compile PCRE, и каждое событие становится `regex_fail`.
+Шаблоны на write ниже ловят либо HTTP/2 client preface (`PRI * HTTP/2.0…`, label `h2`), либо строку запроса HTTP/1.x (`method`, `path`, `version`). На read — status line HTTP/1.x либо тот же preface, если peer когда-либо шлёт его на чтении (серверы обычно не шлют; status ответа HTTP/2 в HPACK HEADERS и здесь не извлекается). SETTINGS, WINDOW_UPDATE, HEADERS и куски тела по-прежнему дают `regex_nomatch`. Имена named groups в одном pattern должны быть уникальны: повтор имени (например `http_version` в обеих альтернативах) ломает компиляцию шаблона, и каждое событие становится `regex_fail`.
 
 ```
 bpf {
@@ -304,7 +304,7 @@ namespace {
 }
 ```
 
-В plain-конфиге кавычки сохраняют обратные слэши как написано. PCRE `\s` пишется `\s`. `{` внутри кавычек — часть шаблона, не новый блок. `/` в `HTTP/` экранировать не нужно.
+В plain-конфиге кавычки сохраняют обратные слэши как написано. Шаблон `\s` пишется `\s`. `{` внутри кавычек — часть шаблона, не новый блок. `/` в `HTTP/` экранировать не нужно.
 
 `SSL_write(SSL *, buf, num)` копируется на входе: аргумент 1 — буфер, аргумент 2 — длина. Новые сборки curl/OpenSSL часто вызывают `SSL_write_ex` вместо `SSL_write`; для покрытия вешайте оба. `SSL_read` заполняет буфер до возврата, поэтому entry только делает `save` указателя, а `uretprobe` читает `min(retval, max)` байт. `SSL_write_ex` / `SSL_read_ex` передают `size_t *written` / `size_t *readbytes`; return читает сохранённый указатель (`deref:saved_arg3`, нативное 8-байтное целое). `when retval_gt 0` отбрасывает неположительный возврат до копирования. `pair_id` связывает stash входа с return. Ключ stash — `(tid, pair_id)`. Повторный вход той же пары в одном потоке перезаписывает регистры.
 
@@ -319,9 +319,9 @@ namespace {
 - `label` — имя для `regex on=...`. Сырой буфер label не становится
 - `type=user_buffer` отклоняется, если у probe нет `mode capture`
 
-`regex on=LABEL pattern="..."` вызывает `pcre2_match` с длиной скопированного буфера, не через `strlen`. Нет совпадения — событие сброшено (`reason="regex_nomatch"`). Шаблон, который не скомпилировался (в том числе из‑за одинаковых имён named groups без `PCRE2_DUPNAMES`), сбрасывает все события этого probe (`reason="regex_fail"`); в логе будет `bpf: probe '...' regex failed`. До шести именованных групп становятся labels. У серии также есть `probe` и `comm`. У `kretprobe` / `uretprobe` метка `probe` — это `symbol:ret` или `binary:symbol:ret`. Без `metric` имя — `bpf_us_fn_events_total`.
+`regex on=LABEL pattern="..."` сопоставляет шаблон с длиной скопированного буфера, не через `strlen`. Нет совпадения — событие сброшено (`reason="regex_nomatch"`). Шаблон, который не скомпилировался (в том числе из‑за одинаковых имён named groups), сбрасывает все события этого probe (`reason="regex_fail"`); в логе будет `bpf: probe '...' regex failed`. До шести именованных групп становятся labels. У серии также есть `probe` и `comm`. У `kretprobe` / `uretprobe` метка `probe` — это `symbol:ret` или `binary:symbol:ret`. Без `metric` имя — `bpf_us_fn_events_total`.
 
-`replace LABEL from=to …;` переписывает значение named group после матча и до создания серии. PCRE2 всегда захватывает байты из буфера (например `$`) и сам другую строку не подставит. Незамапленные значения остаются как есть. Можно повторять `replace` или перечислить несколько `from=to` в одной строке (всего до 16). Только capture.
+`replace LABEL from=to …;` переписывает значение named group после матча и до создания серии. Совпадение всегда захватывает байты из буфера (например `$`) и само другую строку не подставит. Незамапленные значения остаются как есть. Можно повторять `replace` или перечислить несколько `from=to` в одной строке (всего до 16). Только capture.
 
 ```
     regex on=buf pattern="^(?P<type>[+*$:-])";

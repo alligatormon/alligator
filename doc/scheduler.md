@@ -34,7 +34,7 @@ Specifies the PromQL expression to filter metrics that will be passed to a calli
 
 A bare identifier is an **exact** metric name (not a prefix). `expr x509_cert_expire_days;` exports only that family, not neighbors such as `x509_cert_not_after`.
 
-To match several names, use PromQL `__name__=~` / `__name__!~` (PCRE, unanchored). `name` is accepted as an alias of `__name__`. An invalid regex matches nothing.
+To match several names, use PromQL `__name__=~` / `__name__!~` (regex, unanchored). `name` is accepted as an alias of `__name__`. An invalid regex matches nothing.
 
 ```
 expr '{__name__=~"^x509_cert_"}';

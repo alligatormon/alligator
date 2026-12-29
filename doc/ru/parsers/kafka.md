@@ -42,10 +42,10 @@ Username/password в URL задают `sasl.username` / `sasl.password` и по 
 
 | Ключ | Default | Смысл |
 |------|---------|--------|
-| `topic_filter` | `.*` | PCRE: топики, которые включать |
-| `topic_exclude` | `^$` | PCRE: топики, которые пропускать |
-| `group_filter` | `.*` | PCRE: consumer groups, которые включать |
-| `group_exclude` | `^$` | PCRE: consumer groups, которые пропускать |
+| `topic_filter` | `.*` | Regex: топики, которые включать |
+| `topic_exclude` | `^$` | Regex: топики, которые пропускать |
+| `group_filter` | `.*` | Regex: consumer groups, которые включать |
+| `group_exclude` | `^$` | Regex: consumer groups, которые пропускать |
 
 ```
 aggregate {

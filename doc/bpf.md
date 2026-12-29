@@ -240,11 +240,11 @@ JSON for one kprobe:
 
 ## Capture mode
 
-`mode capture;` attaches dedicated capture programs (`generic_kprobe_capture`, `generic_kretprobe_capture`, `generic_uprobe_capture`, `generic_uretprobe_capture`), not the count and latency programs. Each call copies one buffer into a 1MiB ring buffer. Userspace runs a PCRE2 (8-bit) pattern on that buffer. Named groups become Prometheus labels. The pattern is not compiled into eBPF, and Alligator does not reassemble a byte stream: each `read`/`write` is one event. A partial message that does not match is dropped.
+`mode capture;` attaches dedicated capture programs (`generic_kprobe_capture`, `generic_kretprobe_capture`, `generic_uprobe_capture`, `generic_uretprobe_capture`), not the count and latency programs. Each call copies one buffer into a 1MiB ring buffer. Userspace runs a regular expression on that buffer. Named groups become Prometheus labels. The pattern is not compiled into eBPF, and Alligator does not reassemble a byte stream: each `read`/`write` is one event. A partial message that does not match is dropped.
 
 This is not an HTTP or TLS parser. OpenSSL below is only an example of entry arguments versus a return-time buffer. `curl -v` lines such as `GET / HTTP/2` are logical; with HTTP/2 the bytes in `SSL_write` / `SSL_read` are the client connection preface and binary frames (SETTINGS, HEADERS with HPACK, and so on), not an ASCII request or status line.
 
-Write-side patterns below match either the HTTP/2 client preface (`PRI * HTTP/2.0…`, label `h2`) or an HTTP/1.x request line (`method`, `path`, `version`). Read-side patterns match an HTTP/1.x status line, or the same HTTP/2 preface if a peer ever sends it on the read path (servers normally do not; HTTP/2 response status lives in HPACK HEADERS and is not extracted here). SETTINGS, WINDOW_UPDATE, HEADERS, and body chunks still miss and increment `regex_nomatch`. Named group names in one pattern must be unique: reusing a name (for example `http_version` on both alternatives) fails PCRE compile and every event becomes `regex_fail`.
+Write-side patterns below match either the HTTP/2 client preface (`PRI * HTTP/2.0…`, label `h2`) or an HTTP/1.x request line (`method`, `path`, `version`). Read-side patterns match an HTTP/1.x status line, or the same HTTP/2 preface if a peer ever sends it on the read path (servers normally do not; HTTP/2 response status lives in HPACK HEADERS and is not extracted here). SETTINGS, WINDOW_UPDATE, HEADERS, and body chunks still miss and increment `regex_nomatch`. Named group names in one pattern must be unique: reusing a name (for example `http_version` on both alternatives) fails to compile and every event becomes `regex_fail`.
 
 ```
 bpf {
@@ -308,7 +308,7 @@ namespace {
 }
 ```
 
-In plain config a quoted pattern keeps the backslashes you write. PCRE `\s` is written `\s`. `{` inside the quotes is part of the pattern, not a new block. `/` in `HTTP/` does not need escaping.
+In plain config a quoted pattern keeps the backslashes you write. The pattern `\s` is written `\s`. `{` inside the quotes is part of the pattern, not a new block. `/` in `HTTP/` does not need escaping.
 
 `SSL_write(SSL *, buf, num)` can be copied on entry: argument 1 is the buffer and argument 2 is the length. Newer curl/OpenSSL builds often call `SSL_write_ex` instead of `SSL_write`; attach both if you need coverage. `SSL_read` fills the buffer before it returns, so the entry probe only `save`s the pointer and the `uretprobe` reads `min(retval, max)` bytes from that pointer. `SSL_write_ex` / `SSL_read_ex` pass `size_t *written` / `size_t *readbytes`; the return probe dereferences the saved pointer (`deref:saved_arg3`, an 8-byte native integer). `when retval_gt 0` drops a non-positive return before the copy. `pair_id` ties the entry stash to the return probe. The stash key is `(tid, pair_id)`. One thread re-entering the same pair overwrites the saved registers.
 
@@ -323,9 +323,9 @@ In plain config a quoted pattern keeps the backslashes you write. PCRE `\s` is w
 - `label` — name used by `regex on=...`. The raw buffer is not a label
 - `type=user_buffer` is rejected unless the probe is `mode capture`
 
-`regex on=LABEL pattern="..."` runs `pcre2_match` on that buffer's copied length, not on a C string. No match drops the event (`reason="regex_nomatch"`). A pattern that fails to compile (including duplicate named groups without `PCRE2_DUPNAMES`) drops every event from that probe (`reason="regex_fail"`); look for `bpf: probe '...' regex failed` in the log. Up to six named groups become labels. The series also has `probe` and `comm`. On a `kretprobe` / `uretprobe`, `probe` is `symbol:ret` or `binary:symbol:ret`. Without `metric`, the name is `bpf_us_fn_events_total`.
+`regex on=LABEL pattern="..."` matches that buffer's copied length, not a C string. No match drops the event (`reason="regex_nomatch"`). A pattern that fails to compile (including duplicate named groups) drops every event from that probe (`reason="regex_fail"`); look for `bpf: probe '...' regex failed` in the log. Up to six named groups become labels. The series also has `probe` and `comm`. On a `kretprobe` / `uretprobe`, `probe` is `symbol:ret` or `binary:symbol:ret`. Without `metric`, the name is `bpf_us_fn_events_total`.
 
-`replace LABEL from=to …;` rewrites a named-group value after the match and before the series is created. PCRE2 always captures the bytes in the buffer (for example `$`); it cannot emit a different string by itself. Unmapped values stay as captured. Repeat `replace` lines or put several `from=to` pairs on one line (up to 16 total). Capture-only.
+`replace LABEL from=to …;` rewrites a named-group value after the match and before the series is created. The match always captures the bytes in the buffer (for example `$`); it cannot emit a different string by itself. Unmapped values stay as captured. Repeat `replace` lines or put several `from=to` pairs on one line (up to 16 total). Capture-only.
 
 ```
     regex on=buf pattern="^(?P<type>[+*$:-])";

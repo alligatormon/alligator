@@ -83,7 +83,7 @@ entrypoint {
     metric_aggregation [off|count]; # for counting histograms and counter datatypes as aggregation gateway
     format [openmetrics|prometheus]; # metrics exposition format for prometheus handler (default: openmetrics)
     add_label <name>:<value>;
-    metric_name_transform_pattern <pcre>;
+    metric_name_transform_pattern <regex>;
     metric_name_transform_replacement <string>;
     metricstransform { ... };
     metric_filter {
@@ -682,12 +682,12 @@ Filter metrics at ingest (statsd / Graphite / pushgateway / OpenMetrics / OTLP p
 
 Semantics (order; excludes win):
 
-1. No `metric_filter` / empty or all-invalid rules → accept all. Invalid PCRE rules are skipped at compile time (WARN); if nothing valid remains, the filter is cleared.
+1. No `metric_filter` / empty or all-invalid rules → accept all. Invalid regex rules are skipped at compile time (WARN); if nothing valid remains, the filter is cleared.
 2. **Name include**: if any `include` rules → name must match ≥1.
 3. **Label include**: if any `include_label` rules → sample must match ≥1 (label present; if the rule has a value, value must match `strict`/`regexp`; omit value or empty string ≡ any value for that label name).
 4. **Name exclude**: if name matches any `exclude` → drop.
 5. **Label exclude**: if any label on the sample matches any `exclude_label` rule → drop.
-6. `match_type` is `strict` (exact) or `regexp` / `regex` (PCRE), same vocabulary as [`metricstransform`](#metricstransform). Missing `match_type` defaults to `strict`. Unknown values are treated as `strict` (WARN). NULL / empty sample labels → label includes fail if any exist; label excludes are a no-op.
+6. `match_type` is `strict` (exact) or `regexp` / `regex`, same vocabulary as [`metricstransform`](#metricstransform). Missing `match_type` defaults to `strict`. Unknown values are treated as `strict` (WARN). NULL / empty sample labels → label includes fail if any exist; label excludes are a no-op.
 
 Does not filter system metrics unless a system context is given this option (default: no; `NULL` carg / no filter → allow-all). Outbound / action filtering is out of scope. Legacy entrypoint `reject` is removed: if a JSON `reject` key or plain `reject` keyword is still present it is ignored with a WARN — migrate to `exclude_label`. Pushgateway URI labels are no longer whole-URI aborted on a reject match; filtering is per-sample at `metric_add` / `metric_update`.
 
@@ -780,7 +780,7 @@ entrypoint {
 Default: -\
 Plural: no
 
-PCRE rewrite of metric **names on Prometheus/OpenMetrics scrape** (`GET /`). Stored names are not changed (PromQL still uses the original names). `# HELP` / `# TYPE` family headers use the export name; type metadata is looked up from the stored name when the export name has no family record.
+Regex rewrite of metric **names on Prometheus/OpenMetrics scrape** (`GET /`). Stored names are not changed (PromQL still uses the original names). `# HELP` / `# TYPE` family headers use the export name; type metadata is looked up from the stored name when the export name has no family record.
 
 Same `$1` replacement semantics as [action](https://github.com/alligatormon/alligator/blob/master/doc/action.md) name transform.
 

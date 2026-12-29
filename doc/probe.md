@@ -68,15 +68,15 @@ The handler builds a full URL (`http://`, `https://`, `tcp://`, `tls://`, `icmp:
 | `type` | DNS query type for `prober dns` (`a`, `aaaa`, …; default `a`) |
 | `query_name` | If set, blackbox-compatible DNS mode: `target` is the **nameserver**, `query_name` is the name to resolve. Default Alligator mode is the opposite (`target` = name, `url` = server) |
 | `valid_rcodes` | Allowed DNS RCODEs (`NOERROR`, `NXDOMAIN`, `0`, …). Default: `NOERROR` only |
-| `fail_if_answer_matches_regexp` / `fail_if_answer_not_matches_regexp` | Fail a DNS probe when the concatenated answer section matches / does not match (PCRE, compiled at module load) |
+| `fail_if_answer_matches_regexp` / `fail_if_answer_not_matches_regexp` | Fail a DNS probe when the concatenated answer section matches / does not match (regex, compiled at module load) |
 | `unixgram` | `on` — datagram unix socket (`unixgram://`) instead of stream |
 | `follow_redirects` | Max redirects for HTTP(S) |
 | `valid_status_codes` | Allowed HTTP status patterns (`2xx`, `3xx`, `101`, …). HTTP modules default to `2xx` |
-| `fail_if_body_matches_regexp` / `fail_if_body_not_matches_regexp` | Fail the HTTP probe when the body matches / does not match (PCRE, compiled at module load) |
-| `fail_if_header_matches` / `fail_if_header_not_matches` | Header PCRE matchers (`header`, `regexp`, optional `allow_missing`) |
+| `fail_if_body_matches_regexp` / `fail_if_body_not_matches_regexp` | Fail the HTTP probe when the body matches / does not match (regex, compiled at module load) |
+| `fail_if_header_matches` / `fail_if_header_not_matches` | Header regex matchers (`header`, `regexp`, optional `allow_missing`) |
 | `fail_if_ssl` / `fail_if_not_ssl` | Fail when TLS was / was not used |
 | `fail_if_json_not_exists` / `fail_if_json_matches_regexp` | jansson JSON path validators (`path` / `regexp`) |
-| `query_response` | TCP/unix dialog: `expect` (PCRE), `send`, `expect_bytes`, `starttls` |
+| `query_response` | TCP/unix dialog: `expect` (regex), `send`, `expect_bytes`, `starttls` |
 | `negative_test` | Invert `probe_success` (success if the check failed) |
 | `payload_size` / `size` | ICMP echo payload size (bytes) |
 | `ttl` | ICMP IP TTL / IPv6 hop limit |
@@ -93,7 +93,7 @@ The handler builds a full URL (`http://`, `https://`, `tcp://`, `tls://`, `icmp:
 | `env` / `header` | Extra HTTP (and WebSocket upgrade) headers (`env=Header:value`) |
 | `add_label` | Labels attached to emitted metrics at ingest; also applied on `/probe` OpenMetrics export. Values may contain `@target@` (full `/probe` target) or `@target.host@` (host without port/path). GCE/K8s discovery labels are not substituted |
 | `metricstransform` | Label key/value rewrite at ingest and on `/probe` export |
-| `metric_name_transform_pattern` / `metric_name_transform_replacement` | PCRE name rewrite on the `/probe` OpenMetrics response |
+| `metric_name_transform_pattern` / `metric_name_transform_replacement` | Regex name rewrite on the `/probe` OpenMetrics response |
 
 ## Examples
 

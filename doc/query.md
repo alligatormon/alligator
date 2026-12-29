@@ -28,7 +28,7 @@ Note: For `internal` datasource queries, `count()` uses PromQL syntax and return
 Unlike PromQL behavior, this implementation still returns a result even when no metrics match the filter.
 Use `count by (<label>, ...) (...)` to keep grouping labels in the output instead of a single total value.
 
-A bare metric identifier is an exact name. To match a family of names, use `{__name__=~"..."}` or `{__name__!~"..."}` (PCRE, unanchored). `name` is an alias of `__name__`. An invalid regex matches nothing; label `=~` on keys other than `__name__` is ignored.
+A bare metric identifier is an exact name. To match a family of names, use `{__name__=~"..."}` or `{__name__!~"..."}` (regex, unanchored). `name` is an alias of `__name__`. An invalid regex matches nothing; label `=~` on keys other than `__name__` is ignored.
 
 ```
 query {
@@ -59,7 +59,7 @@ Used to select the column in SQL responses. The column name will be used as the 
 
 
 ## except
-Skips databases by name when `datasource` is a wildcard (`pg/*`, `mysql/*`, and similar). Also drops result rows whose database-name label (`dbname`, `datname`, or `psql_database`) matches, including non-wildcard datasources such as `pg` whose SQL returns one row per database. Bare names are exact matches (hashtable). Tokens wrapped in `/…/` are PCRE (same convention as `system { process …; }`), unanchored unless the pattern includes `^`/`$`. Empty `except` skips nothing. Matching uses the database (or keyspace) name, not the full datasource key. System databases such as `template0` are not skipped unless listed.
+Skips databases by name when `datasource` is a wildcard (`pg/*`, `mysql/*`, and similar). Also drops result rows whose database-name label (`dbname`, `datname`, or `psql_database`) matches, including non-wildcard datasources such as `pg` whose SQL returns one row per database. Bare names are exact matches (hashtable). Tokens wrapped in `/…/` are regular expressions (same convention as `system { process …; }`), unanchored unless the pattern includes `^`/`$`. Empty `except` skips nothing. Matching uses the database (or keyspace) name, not the full datasource key. System databases such as `template0` are not skipped unless listed.
 
 If several query blocks share the same wildcard datasource with different `except` lists, a database is skipped only for the queries that match it. A per-database connection is skipped only when every query on that datasource excepts the database.
 

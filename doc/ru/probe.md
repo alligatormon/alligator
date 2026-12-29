@@ -68,15 +68,15 @@ curl 'http://127.0.0.1:1111/probe?module=http_2xx&target=example.com'
 | `type` | Тип DNS-запроса для `prober dns` (`a`, `aaaa`, …; по умолчанию `a`) |
 | `query_name` | Если задан — режим blackbox: `target` это **nameserver**, `query_name` — имя для резолва. По умолчанию Alligator наоборот (`target` = имя, `url` = сервер) |
 | `valid_rcodes` | Допустимые DNS RCODE (`NOERROR`, `NXDOMAIN`, `0`, …). По умолчанию только `NOERROR` |
-| `fail_if_answer_matches_regexp` / `fail_if_answer_not_matches_regexp` | Провал DNS-пробы, если объединённая answer-секция совпадает / не совпадает (PCRE, компиляция при загрузке модуля) |
+| `fail_if_answer_matches_regexp` / `fail_if_answer_not_matches_regexp` | Провал DNS-пробы, если объединённая answer-секция совпадает / не совпадает (regex, компиляция при загрузке модуля) |
 | `unixgram` | `on` — datagram unix (`unixgram://`) вместо stream |
 | `follow_redirects` | Лимит редиректов для HTTP(S) |
 | `valid_status_codes` | Допустимые коды ответа (`2xx`, `3xx`, `101`, …). Для HTTP по умолчанию `2xx` |
-| `fail_if_body_matches_regexp` / `fail_if_body_not_matches_regexp` | Провал HTTP-пробы, если тело совпадает / не совпадает (PCRE, компиляция при загрузке модуля) |
-| `fail_if_header_matches` / `fail_if_header_not_matches` | PCRE-проверки заголовков (`header`, `regexp`, опционально `allow_missing`) |
+| `fail_if_body_matches_regexp` / `fail_if_body_not_matches_regexp` | Провал HTTP-пробы, если тело совпадает / не совпадает (regex, компиляция при загрузке модуля) |
+| `fail_if_header_matches` / `fail_if_header_not_matches` | Regex-проверки заголовков (`header`, `regexp`, опционально `allow_missing`) |
 | `fail_if_ssl` / `fail_if_not_ssl` | Провал, если TLS использовался / не использовался |
 | `fail_if_json_not_exists` / `fail_if_json_matches_regexp` | jansson-валидаторы JSON-пути (`path` / `regexp`) |
-| `query_response` | Диалог TCP/unix: `expect` (PCRE), `send`, `expect_bytes`, `starttls` |
+| `query_response` | Диалог TCP/unix: `expect` (regex), `send`, `expect_bytes`, `starttls` |
 | `negative_test` | Инверсия `probe_success` (успех, если проверка не прошла) |
 | `payload_size` / `size` | Размер payload ICMP echo (байты) |
 | `ttl` | ICMP IP TTL / IPv6 hop limit |
@@ -93,7 +93,7 @@ curl 'http://127.0.0.1:1111/probe?module=http_2xx&target=example.com'
 | `env` / `header` | Дополнительные HTTP (и WebSocket upgrade) заголовки (`env=Header:value`) |
 | `add_label` | Labels на emit-метриках при ingest; также на `/probe` OpenMetrics export. В значениях можно подставить `@target@` (полный `target` из `/probe`) или `@target.host@` (хост без порта/пути). Labels discovery GCE/K8s не подставляются |
 | `metricstransform` | Перепись ключей/значений labels на ingest и на `/probe` export |
-| `metric_name_transform_pattern` / `metric_name_transform_replacement` | PCRE-перепись имени на `/probe` OpenMetrics ответе |
+| `metric_name_transform_pattern` / `metric_name_transform_replacement` | Regex-перепись имени на `/probe` OpenMetrics ответе |
 
 ## Примеры
 
