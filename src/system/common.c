@@ -215,7 +215,7 @@ static void system_register_metric_families(context_arg *carg)
 	namespace_metric_family_set(NULL, carg, "wireless_quality", METRIC_TYPE_GAUGE, "Wireless Extensions quality from /proc/net/wireless (status, link, level dBm, noise dBm).");
 	namespace_metric_family_set(NULL, carg, "wireless_discarded_total", METRIC_TYPE_COUNTER, "Wireless discarded / missed packets from /proc/net/wireless (nwid, crypt, frag, retry, misc, beacon).");
 	namespace_metric_family_set(NULL, carg, "wifi_interface_frequency_hertz", METRIC_TYPE_GAUGE, "nl80211 interface operating frequency in hertz.");
-	namespace_metric_family_set(NULL, carg, "wifi_station_info", METRIC_TYPE_GAUGE, "Associated BSS labels (bssid, ssid, mode) from nl80211 scan dump.");
+	namespace_metric_family_set(NULL, carg, "wifi_station_info", METRIC_TYPE_GAUGE, "BSS labels (bssid, ssid, mode): AP from nl80211 GET_INTERFACE, client/ad-hoc from GET_SCAN.");
 	namespace_metric_family_set(NULL, carg, "wifi_station_signal_dbm", METRIC_TYPE_GAUGE, "Station RSSI in dBm from nl80211.");
 	namespace_metric_family_set(NULL, carg, "wifi_station_receive_bytes_total", METRIC_TYPE_COUNTER, "Station receive bytes from nl80211.");
 	namespace_metric_family_set(NULL, carg, "wifi_station_transmit_bytes_total", METRIC_TYPE_COUNTER, "Station transmit bytes from nl80211.");

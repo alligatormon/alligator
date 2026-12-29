@@ -1352,12 +1352,23 @@ static void test_wifi_scan_bss_should_emit(void)
 	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
 		wifi_scan_bss_should_emit(0, 0, 2, 1, if_mac, 1, neighbor, &mode));
 
-	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
 		wifi_scan_bss_should_emit(0, 0, 3, 1, if_mac, 1, if_mac, &mode));
-	assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "unknown", mode);
 
 	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
-		wifi_scan_bss_should_emit(0, 0, 3, 0, if_mac, 1, if_mac, &mode));
+		wifi_scan_bss_should_emit(1, 1, 3, 1, if_mac, 1, if_mac, &mode));
+
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+		wifi_scan_bss_should_emit(1, 1, 4, 1, if_mac, 1, if_mac, &mode));
+
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+		wifi_ap_should_emit(3, 1));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+		wifi_ap_should_emit(4, 1));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+		wifi_ap_should_emit(3, 0));
+	assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0,
+		wifi_ap_should_emit(2, 1));
 }
 #endif
 

@@ -97,6 +97,7 @@ typedef struct wifi_iface {
 	uint32_t iftype;
 	unsigned char mac[6];
 	int have_mac;
+	char ssid[33];
 } wifi_iface;
 
 static const char *nla_data_c(const struct nlattr *a)
@@ -162,31 +163,34 @@ static const char *wifi_bss_mode(uint32_t status)
 	}
 }
 
-static int wifi_iftype_is_ap(uint32_t iftype)
+/* AP_VLAN shares the parent AP MAC and has no SSID of its own. */
+static int wifi_iftype_skips_scan(uint32_t iftype)
 {
 	return iftype == NL80211_IFTYPE_AP_LOCAL || iftype == NL80211_IFTYPE_AP_VLAN_LOCAL;
+}
+
+int wifi_ap_should_emit(uint32_t iftype, int have_if_mac)
+{
+	return iftype == NL80211_IFTYPE_AP_LOCAL && have_if_mac;
 }
 
 int wifi_scan_bss_should_emit(int have_bss_status, uint32_t bss_status, uint32_t iftype,
 	int have_if_mac, const unsigned char if_mac[6],
 	int have_bss_mac, const unsigned char bss_mac[6], const char **mode_out)
 {
+	(void)have_if_mac;
+	(void)if_mac;
+	(void)bss_mac;
+
 	if (!mode_out)
 		return 0;
 	*mode_out = NULL;
-	if (!have_bss_mac)
+	if (!have_bss_mac || !have_bss_status)
 		return 0;
-	if (have_bss_status) {
-		*mode_out = wifi_bss_mode(bss_status);
-		return 1;
-	}
-	if (!have_if_mac || !if_mac)
+	/* AP identity is taken from GET_INTERFACE. AP_VLAN is not a BSS. */
+	if (wifi_iftype_skips_scan(iftype))
 		return 0;
-	if (!wifi_iftype_is_ap(iftype))
-		return 0;
-	if (memcmp(if_mac, bss_mac, 6) != 0)
-		return 0;
-	*mode_out = "unknown";
+	*mode_out = wifi_bss_mode(bss_status);
 	return 1;
 }
 
@@ -226,6 +230,16 @@ static void wifi_emit_bss(const char *ifname, const char *bssid, const char *ssi
 	m = (char *)(mode ? mode : "unknown");
 	metric_add_labels4("wifi_station_info", &one, DATATYPE_INT, ac->system_carg,
 		"ifname", iface, "bssid", b, "ssid", s, "mode", m);
+}
+
+static void wifi_emit_ap_info(const wifi_iface *iface)
+{
+	char bssid[18];
+
+	if (!iface || !wifi_ap_should_emit(iface->iftype, iface->have_mac))
+		return;
+	wifi_mac_str(iface->mac, bssid);
+	wifi_emit_bss(iface->ifname, bssid, iface->ssid, "ap");
 }
 
 static void wifi_emit_station(const char *ifname, const char *mac,
@@ -615,6 +629,8 @@ static void wifi_parse_interface_msg(struct nlmsghdr *nh, void *arg)
 			cur.have_mac = 1;
 		} else if (t == NL80211_ATTR_WIPHY_FREQ_LOCAL)
 			cur.freq_mhz = wifi_nla_u32(a);
+		else if (t == NL80211_ATTR_SSID_LOCAL)
+			wifi_copy_nla_str(a, cur.ssid, sizeof(cur.ssid));
 		attr += NLA_ALIGN(a->nla_len);
 		alen -= NLA_ALIGN(a->nla_len);
 	}
@@ -624,6 +640,7 @@ static void wifi_parse_interface_msg(struct nlmsghdr *nh, void *arg)
 		if (!list[i].ifindex) {
 			list[i] = cur;
 			wifi_emit_interface(cur.ifname, cur.freq_mhz);
+			wifi_emit_ap_info(&list[i]);
 			return;
 		}
 		if (list[i].ifindex == cur.ifindex)

@@ -10,7 +10,7 @@ Changelog
 
 - **system / files:** `get_file_size()` and `get_file_atime()` return `0` when `stat` fails, so a missing `/var/log/btmp` no longer exports garbage `btmp_file_size_bytes`.
 
-- **system / wifi:** nl80211 Generic Netlink skips ACK, binds the socket, and logs dump failures. An interface is kept when frequency is unknown. `GET_SCAN` neighbor BSS entries without `NL80211_BSS_STATUS` are not exported; a status-less BSS is exported as `wifi_station_info` only when it is the local AP BSSID (`iftype` AP/AP_VLAN and BSSID matches interface MAC). Associated client/ad-hoc BSS entries keep `mode=client` / `ad-hoc` from BSS status.
+- **system / wifi:** nl80211 Generic Netlink skips ACK, binds the socket, and logs dump failures. An interface is kept when frequency is unknown. AP `wifi_station_info` comes from `GET_INTERFACE` (interface MAC, `NL80211_ATTR_SSID`, `mode=ap`), because the scan cache often has no local BSS and no `NL80211_BSS_STATUS`. AP_VLAN is not exported: it shares the parent AP MAC and has no SSID of its own. `GET_SCAN` exports `wifi_station_info` only when BSS status is present, and not on AP or AP_VLAN interfaces. Neighbor BSS entries without status are not exported. Associated client/ad-hoc BSS entries keep `mode=client` / `ad-hoc` from BSS status.
 
 ## 3.4.1
 

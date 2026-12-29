@@ -286,7 +286,7 @@ system {
 Regular scrape. Live path: `NL80211_CMD_GET_INTERFACE` dump, then per-iface `GET_STATION` and `GET_SCAN` (associated BSS only). Tests / fixtures: `{procfs}/net/nl80211_dump`. Caps: 64 interfaces, 256 stations per iface.
 
 - `wifi_interface_frequency_hertz{ifname}` — operating frequency (kernel MHz × 1e6)
-- `wifi_station_info{ifname,bssid,ssid,mode}` — gauge `1`; `mode` is `client` / `ad-hoc` / `unknown`
+- `wifi_station_info{ifname,bssid,ssid,mode}` — gauge `1`; `mode` is `client` / `ad-hoc` / `ap` / `unknown`
 - `wifi_station_signal_dbm{ifname,mac}`
 - `wifi_station_receive_bits_per_second{ifname,mac}` / `wifi_station_transmit_bits_per_second{ifname,mac}`
 - `wifi_station_receive_bytes_total{ifname,mac}` / `wifi_station_transmit_bytes_total{ifname,mac}`
