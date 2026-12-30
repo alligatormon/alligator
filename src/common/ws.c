@@ -410,6 +410,8 @@ static void ws_tcp_connected(uv_connect_t *req, int status)
 	ws_raw_send(ws, http_req, (size_t)n);
 }
 
+static void ws_connect_fail_closed(uv_handle_t *handle);
+
 /* ------------------------------------------------------------------ */
 /* Public API                                                          */
 /* ------------------------------------------------------------------ */
@@ -450,7 +452,10 @@ ws_conn *ws_connect(uv_loop_t *loop,
 	if (r != 0) {
 		glog(L_ERROR, "ws: uv_tcp_connect to %s:%d failed: %s\n",
 		     host, port, uv_strerror(r));
-		ws_conn_free(ws);
+		if (!uv_is_closing((uv_handle_t *)&ws->tcp))
+			uv_close((uv_handle_t *)&ws->tcp, ws_connect_fail_closed);
+		else
+			ws_conn_free(ws);
 		return NULL;
 	}
 	return ws;
@@ -464,6 +469,16 @@ static void ws_handle_closed(uv_handle_t *handle)
 	ws->state = WS_STATE_CLOSED;
 	if (ws->on_close)
 		ws->on_close(ws);
+}
+
+static void ws_connect_fail_closed(uv_handle_t *handle)
+{
+	ws_conn *ws = handle->data;
+
+	if (!ws)
+		return;
+	ws->state = WS_STATE_CLOSED;
+	ws_conn_free(ws);
 }
 
 void ws_close(ws_conn *ws)

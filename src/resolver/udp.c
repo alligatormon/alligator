@@ -6,6 +6,7 @@
 #include "common/entrypoint.h"
 #include "common/stop.h"
 #include "resolver/resolver.h"
+#include "common/aggregator.h"
 #include "dstructures/uv_cache.h"
 #include "events/metrics.h"
 #include "events/uv_alloc.h"
@@ -418,6 +419,8 @@ static void resolver_udp_closed(uv_handle_t *handle)
 		memset(&carg->udp_client, 0, sizeof(carg->udp_client));
 		if (carg->resolver_ephemeral_freeing)
 			resolver_ephemeral_note_closed(carg);
+		else
+			resolver_oneshot_finish(carg);
 	}
 }
 
@@ -454,10 +457,13 @@ static void resolver_udp_done(context_arg *carg, uv_udp_t *udp, int shared)
 		alligator_dns_resolution_status_set(carg,
 			(carg->data && ((char *)carg->data)[0]) ? (char *)carg->data : carg->host,
 			carg->rrtype ? carg->rrtype : "A", "IN", "error", 0);
+	resolver_dns_probe_fail_metric(carg);
 	if (carg && shared)
 		resolver_udp_query_release(carg);
 	else
 		resolver_udp_abort(carg, udp);
+	if (carg)
+		resolver_oneshot_finish(carg);
 }
 
 int resolver_udp_halt(context_arg *carg)
@@ -608,6 +614,9 @@ void resolver_read_udp(uv_udp_t *req, ssize_t nread, const uv_buf_t *buf, const 
 	else if (carg->lock)
 		resolver_udp_abort(carg, req);
 
+	if (!carg->resolver_ephemeral)
+		resolver_oneshot_finish(carg);
+
 	free(buf->base);
 }
 
@@ -657,6 +666,7 @@ void resolver_send_udp(uv_udp_send_t* req, int status) {
 	} else if (!carg->lock) {
 		/* Deferred clear from query_release while send was in flight. */
 		carg->resolver_udp_shared = 0;
+		resolver_oneshot_finish(carg);
 		return;
 	}
 }
@@ -691,6 +701,8 @@ void resolver_connect_udp(void *arg)
 	if (!carg->loop || alligator_stop_requested()) {
 		if (carg->resolver_ephemeral)
 			resolver_ephemeral_release(carg);
+		else if (carg->context_ttl && !aggregator_defer_close_del())
+			resolver_oneshot_finish(carg);
 		return;
 	}
 
@@ -734,6 +746,10 @@ void resolver_connect_udp(void *arg)
 		carg->lock = 0;
 		if (carg->resolver_ephemeral)
 			resolver_ephemeral_fail(carg);
+		else {
+			resolver_dns_probe_fail_metric(carg);
+			resolver_oneshot_finish(carg);
+		}
 		return;
 	}
 
@@ -751,16 +767,22 @@ void resolver_connect_udp(void *arg)
 		if (!bind) {
 			if (carg->resolver_ephemeral)
 				resolver_ephemeral_fail(carg);
-			else
+			else {
+				resolver_dns_probe_fail_metric(carg);
 				resolver_udp_query_release(carg);
+				resolver_oneshot_finish(carg);
+			}
 			return;
 		}
 
 		if (!resolver_udp_pending_add(bind->pending, carg)) {
 			if (carg->resolver_ephemeral)
 				resolver_ephemeral_fail(carg);
-			else
+			else {
+				resolver_dns_probe_fail_metric(carg);
 				resolver_udp_query_release(carg);
+				resolver_oneshot_finish(carg);
+			}
 			return;
 		}
 
@@ -772,8 +794,11 @@ void resolver_connect_udp(void *arg)
 		if (resolver_udp_send_query(carg, &bind->udp)) {
 			if (carg->resolver_ephemeral)
 				resolver_ephemeral_fail(carg);
-			else
+			else {
+				resolver_dns_probe_fail_metric(carg);
 				resolver_udp_query_release(carg);
+				resolver_oneshot_finish(carg);
+			}
 			return;
 		}
 		return;

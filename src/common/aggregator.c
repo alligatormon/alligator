@@ -227,10 +227,24 @@ typedef struct oneshot_retry_ctx {
 
 void aggregator_oneshot_start(context_arg *carg)
 {
-	if (!carg || carg->lock || carg->remove_from_hash)
+	if (!carg || carg->lock)
 		return;
 	if (carg->process_release_scheduled || carg->process_finalize_pending)
 		return;
+
+	if (carg->remove_from_hash) {
+		switch (carg->transport) {
+		case APROTO_ICMP:
+		case APROTO_WS:
+		case APROTO_WSS:
+			if (!aggregator_defer_close_del())
+				smart_aggregator_del(carg);
+			break;
+		default:
+			break;
+		}
+		return;
+	}
 
 	switch (carg->transport) {
 		case APROTO_TCP:
@@ -263,12 +277,7 @@ void aggregator_oneshot_start(context_arg *carg)
 			break;
 		case APROTO_ICMP:
 			/* icmp_client() already started getaddrinfo; icmp_resolved
-			 * calls icmp_start once the address is known. Sync resolve
-			 * failure marks remove_from_hash before insert completes. */
-			if (carg->remove_from_hash) {
-				if (!aggregator_defer_close_del())
-					smart_aggregator_del(carg);
-			}
+			 * calls icmp_start once the address is known. */
 			break;
 		case APROTO_WS:
 		case APROTO_WSS:

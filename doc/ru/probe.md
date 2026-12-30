@@ -49,6 +49,8 @@ curl 'http://127.0.0.1:1111/probe?module=http_2xx&target=example.com'
 
 Обработчик собирает полный URL (`http://`, `https://`, `tcp://`, `tls://`, `icmp://`, `ws://`, `unix://`, …) из `prober`, опционального `tls on` и `target`, запускает соответствующий агрегатор **асинхронно** (`smart_aggregator` + `aggregator_oneshot_start`, с oneshot `context_ttl`) и сразу возвращает last-known метрики Prometheus для `host=<target>`. HTTP-ответ не ждёт окончания пробы (`aggregator_oneshot_await` здесь не используется). Первый scrape может быть пустым; следующий видит результат kick. Ключи kick — `probe:<module>:<base>`, чтобы не затирать scheduled `aggregate { blackbox }` того же хоста. Параллельные target делят `name` модуля, но не конфликтуют: oneshot не проходит проверку уникальности имён постоянных datasource.
 
+Kick `GET /probe` — oneshot: агрегатор снимается после окончания проверки (handshake, connect, DNS-ответ, таймаут или ошибка транспорта). WebSocket oneshot снимается после handshake, немедленной ошибки connect или по `timeout` модуля. Успех WebSocket — handshake. DNS выполняется один раз; запрос запускает `resolver_timer`, а `aggregator_oneshot_start` для исходного DNS-carg **не** вызывается. Большинство серий пробы остаются на `GET /metrics` до глобального metric `ttl` (по умолчанию 300 с). DNS-статистика resolver на carg запроса следует `curr_ttl` этого carg (пол TTL ответа), как у обычных resolver scrape, а не полным 300 с, если ответ истекает раньше. Scheduled `aggregate { blackbox … }`, включая `ws://`, остаются постоянными и продолжают reconnect.
+
 `prober grpc` не подставляет `grpc://` в target. Kick-URL — `tcp://host:port` или, при `tls on`, `tls://host:port`. Порт по умолчанию 80, при TLS — 443. Префикс `http://` или `https://` в `target` отбрасывается и не включает TLS.
 
 ## Поля
@@ -158,7 +160,7 @@ probe {
 }
 ```
 
-TCP/UDP/unix stream выставляют `probe_success` на connect (или TLS handshake). С `query_response` успех — все шаги диалога. ICMP поддерживает IPv6-литералы `icmp://[::1]`. `GET /probe` остаётся async: первый scrape может быть пустым.
+TCP/UDP/unix stream выставляют `probe_success` на connect (или TLS handshake). Успех WebSocket `/probe` — handshake; oneshot затем закрывается и не делает reconnect. С `query_response` успех — все шаги диалога. ICMP поддерживает IPv6-литералы `icmp://[::1]`. `GET /probe` остаётся async: первый scrape может быть пустым.
 
 TCP SSH-баннер:
 

@@ -25,6 +25,8 @@
 #include <pthread.h>
 #include "events/context_arg.h"
 #include "common/aggregator.h"
+#include "resolver/resolver.h"
+#include "resolver/dns.h"
 #include "common/entrypoint.h"
 #include "common/units.h"
 #include "common/mkdirp.h"
@@ -3232,6 +3234,399 @@ void test_probe_grpc()
 
     probe_del_json(jmod);
     json_decref(jmod);
+}
+
+static void ut_probe_drain_loop(int rounds)
+{
+    int i;
+
+    for (i = 0; i < rounds; i++) {
+        uv_run(ac->loop, UV_RUN_NOWAIT);
+        usleep(1000);
+    }
+}
+
+typedef struct {
+    const char *prefix;
+    context_arg *found;
+} ut_probe_key_find;
+
+static void ut_probe_key_find_cb(void *funcarg, void *arg)
+{
+    ut_probe_key_find *ctx = funcarg;
+    context_arg *carg = arg;
+
+    if (!ctx || ctx->found || !carg || !carg->key || !ctx->prefix)
+        return;
+    if (!strncmp(carg->key, ctx->prefix, strlen(ctx->prefix)))
+        ctx->found = carg;
+}
+
+static context_arg *ut_probe_aggregator_prefix(const char *prefix)
+{
+    ut_probe_key_find ctx;
+
+    if (!ac->aggregators || !prefix)
+        return NULL;
+    ctx.prefix = prefix;
+    ctx.found = NULL;
+    alligator_ht_foreach_arg(ac->aggregators, ut_probe_key_find_cb, &ctx);
+    return ctx.found;
+}
+
+typedef struct {
+    int listen_fd;
+} ut_probe_hang_srv;
+
+static void *ut_probe_hang_accept_thread(void *arg)
+{
+    ut_probe_hang_srv *srv = arg;
+    int cfd;
+
+    if (!srv || srv->listen_fd < 0)
+        return NULL;
+    cfd = accept(srv->listen_fd, NULL, NULL);
+    if (cfd >= 0) {
+        while (1)
+            sleep(3600);
+    }
+    return NULL;
+}
+
+static int ut_probe_tcp_hang_port(int *listen_fd_out)
+{
+    int fd;
+    struct sockaddr_in addr;
+    socklen_t alen = sizeof(addr);
+    ut_probe_hang_srv srv;
+    int port;
+    pthread_t tid;
+
+    if (listen_fd_out)
+        *listen_fd_out = -1;
+    fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0)
+        return -1;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        close(fd);
+        return -1;
+    }
+    if (listen(fd, 1) < 0) {
+        close(fd);
+        return -1;
+    }
+    alen = sizeof(addr);
+    if (getsockname(fd, (struct sockaddr *)&addr, &alen) < 0) {
+        close(fd);
+        return -1;
+    }
+    port = (int)ntohs(addr.sin_port);
+    srv.listen_fd = fd;
+    if (pthread_create(&tid, NULL, ut_probe_hang_accept_thread, &srv) != 0) {
+        close(fd);
+        return -1;
+    }
+    pthread_detach(tid);
+    if (listen_fd_out)
+        *listen_fd_out = fd;
+    return port;
+}
+
+static void ut_probe_tcp_hang_port_stop(int listen_fd)
+{
+    if (listen_fd >= 0)
+        close(listen_fd);
+}
+
+static int ut_probe_closed_port(void)
+{
+    int fd;
+    struct sockaddr_in addr;
+    socklen_t alen = sizeof(addr);
+    int port;
+
+    fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0)
+        return 1;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        close(fd);
+        return 1;
+    }
+    if (getsockname(fd, (struct sockaddr *)&addr, &alen) < 0) {
+        close(fd);
+        return 1;
+    }
+    port = ntohs(addr.sin_port);
+    close(fd);
+    return port > 0 ? port : 1;
+}
+
+void test_probe_oneshot_cleanup()
+{
+    json_error_t error;
+    alligator_ht *saved_agg = ac->aggregators;
+    json_t *jdns;
+    json_t *jdns_tcp;
+    json_t *jws;
+    json_t *jws_sync;
+    json_t *dns_root;
+    host_aggregator_info *hi;
+    context_arg *dcarg;
+    context_arg *found;
+    context_arg prcarg;
+    http_reply_data pr;
+    string *resp;
+    char uri[256];
+    char url[128];
+    int port;
+    int i;
+
+    if (!ac->probe)
+        ac->probe = alligator_ht_init(NULL);
+    if (!ac->aggregators)
+        ac->aggregators = alligator_ht_init(NULL);
+    if (!ac->resolver)
+        ac->resolver = alligator_ht_init(NULL);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, ac->probe);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, ac->aggregators);
+
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, get_rrtype_by_str(NULL));
+
+    hi = parse_url("udp://127.0.0.1:53", strlen("udp://127.0.0.1:53"));
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, hi);
+    dns_root = json_object();
+    json_object_set_new(dns_root, "resolve", json_string("example.com"));
+    json_object_set_new(dns_root, "type", json_string("aaaa"));
+    dcarg = context_arg_json_fill(dns_root, hi, dns_handler, "dns_handler", NULL, 0, NULL, NULL, 0, ac->loop, NULL, 0, NULL, 0);
+    json_decref(dns_root);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, dcarg);
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "aaaa", dcarg->rrtype);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, DNS_TYPE_AAAA, get_rrtype_by_str(dcarg->rrtype));
+    carg_free(dcarg);
+    url_free(hi);
+
+    port = ut_probe_closed_port();
+    snprintf(url, sizeof(url),
+        "{\"name\":\"ut-probe-dns-once\",\"prober\":\"dns\",\"url\":\"udp://127.0.0.1:%d\",\"type\":\"a\",\"timeout\":\"200ms\"}",
+        port);
+    jdns = json_loads(url, 0, &error);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, jdns);
+    probe_push_json(jdns);
+
+    memset(&prcarg, 0, sizeof(prcarg));
+    prcarg.loop = ac->loop;
+    memset(&pr, 0, sizeof(pr));
+    snprintf(uri, sizeof(uri), "/probe?module=ut-probe-dns-once&target=example.com");
+    pr.uri = uri;
+    pr.uri_size = strlen(uri);
+    resp = string_new();
+    probe_router(resp, &pr, &prcarg);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(resp->s, "200 OK") != NULL);
+    string_free(resp);
+
+    found = ut_probe_aggregator_prefix("probe:ut-probe-dns-once:");
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, found);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, found->context_ttl != 0);
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__, "A", found->rrtype);
+
+    for (i = 0; i < 2000 && ut_probe_aggregator_prefix("probe:ut-probe-dns-once:"); i++)
+        ut_probe_drain_loop(1);
+    assert_ptr_null(__FILE__, __FUNCTION__, __LINE__,
+        ut_probe_aggregator_prefix("probe:ut-probe-dns-once:"));
+
+    {
+        int64_t ps = -1;
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+            ut_grpc_metric_value("default", "probe_success", NULL, NULL, &ps));
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, (int)ps);
+    }
+
+    probe_del_json(jdns);
+    json_decref(jdns);
+
+    {
+        int hang_fd = -1;
+        int hang_port;
+
+        hang_port = ut_probe_tcp_hang_port(&hang_fd);
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, hang_port > 0);
+        snprintf(url, sizeof(url),
+            "{\"name\":\"ut-probe-dns-tcp-once\",\"prober\":\"dns\",\"url\":\"tcp://127.0.0.1:%d\",\"type\":\"a\",\"timeout\":\"200ms\"}",
+            hang_port);
+        jdns_tcp = json_loads(url, 0, &error);
+        assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, jdns_tcp);
+        probe_push_json(jdns_tcp);
+
+        memset(&prcarg, 0, sizeof(prcarg));
+        prcarg.loop = ac->loop;
+        memset(&pr, 0, sizeof(pr));
+        snprintf(uri, sizeof(uri), "/probe?module=ut-probe-dns-tcp-once&target=example.com");
+        pr.uri = uri;
+        pr.uri_size = strlen(uri);
+        resp = string_new();
+        probe_router(resp, &pr, &prcarg);
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(resp->s, "200 OK") != NULL);
+        string_free(resp);
+
+        for (i = 0; i < 2000 && ut_probe_aggregator_prefix("probe:ut-probe-dns-tcp-once:"); i++)
+            ut_probe_drain_loop(1);
+        assert_ptr_null(__FILE__, __FUNCTION__, __LINE__,
+            ut_probe_aggregator_prefix("probe:ut-probe-dns-tcp-once:"));
+
+        {
+            int64_t ps_tcp = -1;
+            assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1,
+                ut_grpc_metric_value("default", "probe_success", "module", "ut-probe-dns-tcp-once", &ps_tcp));
+            assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, (int)ps_tcp);
+        }
+
+        probe_del_json(jdns_tcp);
+        json_decref(jdns_tcp);
+        ut_probe_tcp_hang_port_stop(hang_fd);
+        ut_probe_drain_loop(20);
+    }
+
+    port = ut_probe_closed_port();
+    snprintf(url, sizeof(url),
+        "{\"name\":\"ut-probe-ws-once\",\"prober\":\"websocket\",\"timeout\":\"200ms\"}");
+    jws = json_loads(url, 0, &error);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, jws);
+    probe_push_json(jws);
+
+    memset(&prcarg, 0, sizeof(prcarg));
+    prcarg.loop = ac->loop;
+    memset(&pr, 0, sizeof(pr));
+    snprintf(uri, sizeof(uri), "/probe?module=ut-probe-ws-once&target=127.0.0.1:%d/health", port);
+    pr.uri = uri;
+    pr.uri_size = strlen(uri);
+    resp = string_new();
+    probe_router(resp, &pr, &prcarg);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(resp->s, "200 OK") != NULL);
+    string_free(resp);
+
+    found = ut_probe_aggregator_prefix("probe:ut-probe-ws-once:");
+    if (found)
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, found->context_ttl != 0);
+
+    for (i = 0; i < 2000 && ut_probe_aggregator_prefix("probe:ut-probe-ws-once:"); i++)
+        ut_probe_drain_loop(1);
+    assert_ptr_null(__FILE__, __FUNCTION__, __LINE__,
+        ut_probe_aggregator_prefix("probe:ut-probe-ws-once:"));
+
+    probe_del_json(jws);
+    json_decref(jws);
+
+    snprintf(url, sizeof(url),
+        "{\"name\":\"ut-probe-ws-sync-fail\",\"prober\":\"websocket\",\"timeout\":\"200ms\"}");
+    jws_sync = json_loads(url, 0, &error);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, jws_sync);
+    probe_push_json(jws_sync);
+
+    memset(&prcarg, 0, sizeof(prcarg));
+    prcarg.loop = ac->loop;
+    memset(&pr, 0, sizeof(pr));
+    snprintf(uri, sizeof(uri), "/probe?module=ut-probe-ws-sync-fail&target=127.0.0.1:0/health");
+    pr.uri = uri;
+    pr.uri_size = strlen(uri);
+    resp = string_new();
+    probe_router(resp, &pr, &prcarg);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, strstr(resp->s, "200 OK") != NULL);
+    string_free(resp);
+
+    for (i = 0; i < 2000 && ut_probe_aggregator_prefix("probe:ut-probe-ws-sync-fail:"); i++)
+        ut_probe_drain_loop(1);
+    assert_ptr_null(__FILE__, __FUNCTION__, __LINE__,
+        ut_probe_aggregator_prefix("probe:ut-probe-ws-sync-fail:"));
+
+    probe_del_json(jws_sync);
+    json_decref(jws_sync);
+
+    {
+        resolver_data rd = {0};
+        host_aggregator_info *rhi;
+        resolver_data *old_srv_resolver[255] = {0};
+        uint8_t old_resolver_size = ac->resolver_size;
+        host_aggregator_info *thi;
+        context_arg *tcarg;
+        context_arg *ephemeral;
+        r_time now = setrtime();
+
+        for (uint16_t ri = 0; ri < 255; ++ri)
+            old_srv_resolver[ri] = ac->srv_resolver[ri];
+
+        rhi = calloc(1, sizeof(*rhi));
+        assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, rhi);
+        rhi->host = strdup("127.0.0.1");
+        rhi->url = strdup("udp://127.0.0.1:53");
+        rhi->transport_string = strdup("udp");
+        snprintf(rhi->port, sizeof(rhi->port), "53");
+        rd.hi = rhi;
+        ac->srv_resolver[0] = &rd;
+        ac->resolver_size = 1;
+
+        thi = parse_url("tcp://needs-dns.example:80/", strlen("tcp://needs-dns.example:80/"));
+        assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, thi);
+        tcarg = context_arg_json_fill(NULL, thi, blackbox_null, "blackbox_null", NULL, 0, NULL, NULL, 0, ac->loop, NULL, 0, NULL, 0);
+        assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, tcarg);
+        tcarg->context_ttl = now.sec;
+        tcarg->key = strdup("probe:ut-http-dns-parent:tcp://needs-dns.example:80/");
+        assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, tcarg->key);
+        ephemeral = aggregator_push_addr_strtype(tcarg, "needs-dns.example", "A", DNS_CLASS_IN);
+        assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, ephemeral);
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, strstr(ephemeral->key, "probe:ut-http-dns-parent") != NULL);
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, ephemeral->resolver_ephemeral == 0);
+        uv_timer_stop(&ephemeral->resolver_timer);
+        resolver_del(ephemeral);
+        carg_free(tcarg);
+        url_free(thi);
+        free(rhi->host);
+        free(rhi->url);
+        free(rhi->transport_string);
+        free(rhi);
+
+        for (uint16_t ri = 0; ri < 255; ++ri)
+            ac->srv_resolver[ri] = old_srv_resolver[ri];
+        ac->resolver_size = old_resolver_size;
+        ut_probe_drain_loop(20);
+    }
+
+    {
+        host_aggregator_info *whi;
+        context_arg *wcarg;
+        char wurl[64];
+
+        port = ut_probe_closed_port();
+        snprintf(wurl, sizeof(wurl), "ws://127.0.0.1:%d/health", port);
+        whi = parse_url(wurl, strlen(wurl));
+        assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, whi);
+        wcarg = context_arg_json_fill(NULL, whi, blackbox_null, "blackbox_null", NULL, 0, NULL, NULL, 0, ac->loop, NULL, 0, NULL, 0);
+        assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, wcarg);
+        wcarg->period = 50;
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, smart_aggregator(wcarg));
+        ut_probe_drain_loop(20);
+        found = alligator_ht_search(ac->aggregators, aggregator_compare, wcarg->key,
+            tommy_strhash_u32(0, wcarg->key));
+        assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, found);
+        assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 0, found->context_ttl);
+        found->remove_from_hash = 1;
+        smart_aggregator_del(found);
+        ut_probe_drain_loop(20);
+        url_free(whi);
+    }
+
+    if (ac->aggregators != saved_agg) {
+        alligator_ht_done(ac->aggregators);
+        free(ac->aggregators);
+        ac->aggregators = saved_agg;
+    }
 }
 
 void test_match_rules_hash_paths()

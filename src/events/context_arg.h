@@ -541,6 +541,7 @@ struct context_arg
 	uv_timer_t resolver_timer;
 
 	char *rrtype;
+	uint8_t rrtype_allocated;
 	uint32_t rrclass;
 	uint8_t resolver;
 	/* Hostname probe from aggregator_get_addr, not a permanent dns aggregate. */
@@ -552,6 +553,8 @@ struct context_arg
 	/* 1 once alligator_dns_resolution_status was emitted for this attempt;
 	 * prevents duplicate outcome rows from the read and fail paths. */
 	uint8_t dns_status_reported;
+	/* resolver_del waits for embedded resolver_timer uv_close before carg_free. */
+	uint8_t resolver_del_pending;
 	/* Outstanding uv_close / shared-send completions before carg_free. */
 	uint8_t resolver_ephemeral_closes;
 	/* Release is waiting for resolver_send_udp (shared bind; no udp_client close). */

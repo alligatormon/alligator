@@ -341,10 +341,17 @@ void probe_router(string *response, http_reply_data* http_data, context_arg *car
 
 	probe_assign_unique_key(new_carg, module);
 
-	if (smart_aggregator(new_carg))
-		aggregator_oneshot_start(new_carg);
-	else
-		carg_free(new_carg);
+	{
+		uint8_t kick_resolver = new_carg->resolver;
+
+		if (smart_aggregator(new_carg)) {
+			/* Resolver insert frees the original carg and starts the query
+			 * from aggregator_push_addr's timer. Do not use the freed pointer. */
+			if (!kick_resolver)
+				aggregator_oneshot_start(new_carg);
+		} else
+			carg_free(new_carg);
+	}
 
 	metric_query_context *mqc = query_context_new(NULL);
 	query_context_set_label(mqc, "host", (pn->prober == APROTO_GRPC && grpc_authority[0]) ? grpc_authority : target);

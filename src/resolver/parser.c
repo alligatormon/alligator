@@ -41,6 +41,7 @@ uint64_t dns_handler(char *metrics, size_t size, context_arg *carg)
 		carglog(carg, L_ERROR, "DNS response size mismatch for '%s': parsed %d bytes, expected %zu\n", carg->key, nparse, size);
 		alligator_dns_resolution_status_set(carg, status_name, status_type, "IN", "malformed", 0);
 		probe_metric_success(carg, 0);
+		resolver_oneshot_mark(carg);
 		return rr_ttl;
 	}
 
@@ -58,6 +59,7 @@ uint64_t dns_handler(char *metrics, size_t size, context_arg *carg)
 			resp.hdr.rcode == 3 ? "nxdomain" : (resp.hdr.rcode == 2 ? "servfail" : "invalid"), 0);
 		dns_free(&resp);
 		probe_metric_success(carg, 0);
+		resolver_oneshot_mark(carg);
 		return rr_ttl;
 	}
 
@@ -68,6 +70,7 @@ uint64_t dns_handler(char *metrics, size_t size, context_arg *carg)
 		dns_free(&resp);
 		alligator_dns_resolution_status_set(carg, status_name, status_type, "IN", "empty", 0);
 		probe_metric_success(carg, 0);
+		resolver_oneshot_mark(carg);
 		return rr_ttl;
 	}
 
@@ -76,6 +79,7 @@ uint64_t dns_handler(char *metrics, size_t size, context_arg *carg)
 		dns_free(&resp);
 		alligator_dns_resolution_status_set(carg, status_name, status_type, "IN", "malformed", 0);
 		probe_metric_success(carg, 0);
+		resolver_oneshot_mark(carg);
 		return rr_ttl;
 	}
 
@@ -303,6 +307,7 @@ uint64_t dns_handler(char *metrics, size_t size, context_arg *carg)
 		dns_free(&resp);
 		carg->parsed = 1;
 		probe_metric_success(carg, probe_val);
+		resolver_oneshot_mark(carg);
 		return rr_ttl;
 	}
 }

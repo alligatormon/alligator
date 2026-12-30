@@ -3,6 +3,7 @@
 #include <string.h>
 #include "common/entrypoint.h"
 #include "resolver/resolver.h"
+#include "common/aggregator.h"
 #include "dstructures/uv_cache.h"
 #include "events/metrics.h"
 #include "events/client.h"
@@ -54,7 +55,9 @@ static void resolver_tcp_fail(context_arg *carg)
 			alligator_dns_resolution_status_set(carg,
 				(carg->data && ((char *)carg->data)[0]) ? (char *)carg->data : carg->host,
 				carg->rrtype ? carg->rrtype : "A", "IN", "error", 0);
+		resolver_dns_probe_fail_metric(carg);
 		resolver_tcp_halt(carg);
+		resolver_oneshot_finish(carg);
 	}
 }
 
@@ -87,6 +90,10 @@ static void resolver_closed_tcp(uv_handle_t *handle)
 	memset(&carg->client, 0, sizeof(carg->client));
 	if (carg->resolver_ephemeral_freeing)
 		resolver_ephemeral_note_closed(carg);
+	else {
+		resolver_dns_probe_fail_metric(carg);
+		resolver_oneshot_finish(carg);
+	}
 }
 
 void resolver_close_tcp(uv_handle_t *handle)
@@ -148,8 +155,15 @@ void resolver_timeout_tcp(uv_timer_t *timer)
 
 	if (carg->resolver_ephemeral)
 		resolver_ephemeral_fail(carg);
-	else
+	else {
+		if (!carg->dns_status_reported)
+			alligator_dns_resolution_status_set(carg,
+				(carg->data && ((char *)carg->data)[0]) ? (char *)carg->data : carg->host,
+				carg->rrtype ? carg->rrtype : "A", "IN", "error", 0);
+		resolver_dns_probe_fail_metric(carg);
 		resolver_tcp_halt(carg);
+		resolver_oneshot_finish(carg);
+	}
 }
 
 void resolver_read_tcp(uv_stream_t* stream, ssize_t nread, const uv_buf_t* buf)
@@ -192,8 +206,10 @@ void resolver_read_tcp(uv_stream_t* stream, ssize_t nread, const uv_buf_t* buf)
 				else
 					resolver_ephemeral_fail(carg);
 			}
-			else
+			else {
 				resolver_tcp_halt(carg);
+				resolver_oneshot_finish(carg);
+			}
 		}
 		else
 			string_cat(carg->full_body, buf->base, nread);
@@ -355,6 +371,10 @@ void resolver_connect_tcp(void *arg)
 	if (!carg || alligator_stop_requested()) {
 		if (carg && carg->resolver_ephemeral)
 			resolver_ephemeral_release(carg);
+		else if (carg && carg->context_ttl && !aggregator_defer_close_del()) {
+			resolver_dns_probe_fail_metric(carg);
+			resolver_oneshot_finish(carg);
+		}
 		return;
 	}
 

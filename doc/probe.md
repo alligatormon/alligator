@@ -49,6 +49,8 @@ There are **no built-in modules**. `http_2xx` in the example only works after yo
 
 The handler builds a full URL (`http://`, `https://`, `tcp://`, `tls://`, `icmp://`, `ws://`, `unix://`, …) from `prober`, optional `tls on`, and `target`, then kicks the matching aggregator **asynchronously** (`smart_aggregator` + `aggregator_oneshot_start`, with oneshot `context_ttl`) and immediately returns last-known Prometheus text metrics for `host=<target>`. The HTTP response does not wait for the probe to finish (`aggregator_oneshot_await` is never used here). The first scrape can be empty; the next scrape sees this kick’s result. Kick keys are `probe:<module>:<base>` so they do not replace a scheduled `aggregate { blackbox }` of the same host. Concurrent targets share the module `name` but must not collide: oneshots skip the permanent-datasource unique-name check.
 
+`GET /probe` kicks are oneshot: the aggregator is removed after the check finishes (handshake, connect, DNS answer, timeout, or transport failure). WebSocket oneshots are removed after handshake, immediate connect failure, or module `timeout`. WebSocket success is the handshake. DNS runs once; the resolver timer starts the query and `aggregator_oneshot_start` is **not** called on the original DNS carg. Most probe series stay on `GET /metrics` until the global metric `ttl` (default 300s). DNS resolver statistics on the query carg follow that carg’s `curr_ttl` (answer TTL floor) like other resolver scrapes, not the full default 300s when answers expire sooner. Scheduled `aggregate { blackbox … }` targets, including `ws://`, stay persistent and keep reconnecting.
+
 `prober grpc` does not put `grpc://` on the target. The kick URL is `tcp://host:port` or, with `tls on`, `tls://host:port`. A missing port is 80, or 443 when TLS is on. A leading `http://` or `https://` on `target` is stripped and does not select TLS.
 
 ## Fields
@@ -167,7 +169,7 @@ curl 'http://127.0.0.1:1111/probe?module=ws_health&target=api.example.com:8080/h
 curl 'http://127.0.0.1:1111/probe?module=unix_sock&target=/var/run/app.sock'
 ```
 
-TCP/UDP/unix stream probes emit `probe_success` on connect (or TLS handshake). With `query_response`, success is all dialog steps. ICMP supports IPv6 literals such as `icmp://[::1]` and dual-stack names. `GET /probe` stays async: the first scrape can be empty.
+TCP/UDP/unix stream probes emit `probe_success` on connect (or TLS handshake). WebSocket `/probe` success is the handshake; the oneshot then closes and does not reconnect. With `query_response`, success is all dialog steps. ICMP supports IPv6 literals such as `icmp://[::1]` and dual-stack names. `GET /probe` stays async: the first scrape can be empty.
 
 TCP SSH banner (from [`src/tests/system/blackbox/alligator.conf`](../src/tests/system/blackbox/alligator.conf)):
 

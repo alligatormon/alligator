@@ -46,6 +46,12 @@ context_arg *carg_copy(context_arg *src)
 	} else {
 		carg->data_allocated = 0;
 	}
+	if (src->rrtype_allocated && src->rrtype) {
+		carg->rrtype = strdup(src->rrtype);
+		carg->rrtype_allocated = carg->rrtype ? 1 : 0;
+	} else {
+		carg->rrtype_allocated = 0;
+	}
 	carg->probe_payload = NULL;
 	carg->probe_payload_len = 0;
 	carg->buffer = NULL;
@@ -473,6 +479,12 @@ void carg_free(context_arg *carg)
 
 	if (carg->mesg)
 		free(carg->mesg);
+
+	if (carg->rrtype_allocated) {
+		free(carg->rrtype);
+		carg->rrtype = NULL;
+		carg->rrtype_allocated = 0;
+	}
 
 	if (carg->data_allocated) {
 		if (carg->data) {
@@ -1518,10 +1530,15 @@ context_arg* context_arg_json_fill(json_t *root, host_aggregator_info *hi, void 
 		char *buf = calloc(1, 1024);
 		json_t *json_rrtype = json_object_get(root, "type");
 		char *rrtype;
-		if (json_rrtype)
-			rrtype = (char*)json_string_value(json_rrtype);
-		else
-			rrtype = "any";
+		const char *rrtype_src = "any";
+		if (json_rrtype && json_string_value(json_rrtype))
+			rrtype_src = json_string_value(json_rrtype);
+		rrtype = strdup(rrtype_src);
+		if (!rrtype) {
+			free(buf);
+			carg_free(carg);
+			return NULL;
+		}
 
 		carg->resolver = 1;
 		//resolver_carg_set_transport(carg);
@@ -1534,6 +1551,7 @@ context_arg* context_arg_json_fill(json_t *root, host_aggregator_info *hi, void 
 		uint16_t transaction_id;
 		uint64_t buflen = dns_init_strtype(carg->data, buf, rrtype, &transaction_id);
 		carg->rrtype = rrtype;
+		carg->rrtype_allocated = (rrtype && rrtype != rrtype_src) ? 1 : 0;
 		carg->rrclass = 1;
 		if (buflen <= 0) {
 			free(buf);

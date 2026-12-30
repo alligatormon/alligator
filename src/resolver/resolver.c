@@ -9,6 +9,7 @@
 #include "events/metrics.h"
 #include "metric/percentile_heap.h"
 #include "metric/labels.h"
+#include "probe/probe.h"
 
 #include <stdlib.h>
 #include <unistd.h>
@@ -89,6 +90,8 @@ void dns_record_rule_push(char *dname, uint16_t rtype, void *data, uint64_t data
 
 uint16_t get_rrtype_by_str(char *rrtype)
 {
+	if (!rrtype)
+		return 0;
 	if (!strncasecmp(rrtype, "any", 3))
 		return DNS_TYPE_ANY;
 	else if (!strncasecmp(rrtype, "aaaa", 4))
@@ -212,7 +215,8 @@ void resolver_start(uv_timer_t *timer)
 		/* Unsupported transport: nothing will ever answer this probe, so free
 		 * it (and abandon waiters) instead of leaving it stuck in the ht. */
 		resolver_ephemeral_fail(carg);
-	}
+	} else
+		resolver_oneshot_finish(carg);
 }
 
 void resolver_query_refresh(context_arg *carg)
@@ -364,6 +368,18 @@ static void resolver_ephemeral_free_carg(context_arg *carg)
 	carg_free(carg);
 }
 
+static void resolver_del_free_carg(context_arg *carg)
+{
+	if (!carg)
+		return;
+
+	resolver_rd_probe_free(carg);
+	free(carg->data);
+	carg->data = NULL;
+	carg->data_allocated = 0;
+	carg_free(carg);
+}
+
 void resolver_timer_handle_closed(uv_handle_t *handle)
 {
 	context_arg *carg = handle ? handle->data : NULL;
@@ -375,6 +391,18 @@ void resolver_timer_handle_closed(uv_handle_t *handle)
 
 	if (carg && carg->resolver_ephemeral_freeing)
 		resolver_ephemeral_note_closed(carg);
+	else if (carg && carg->resolver_del_pending) {
+		carg->resolver_del_pending = 0;
+		resolver_del_free_carg(carg);
+	}
+}
+
+void resolver_dns_probe_fail_metric(context_arg *carg)
+{
+	if (!carg || carg->resolver_ephemeral || !carg->context_ttl || carg->parsed)
+		return;
+	if (probe_from_carg(carg))
+		probe_metric_success(carg, 0);
 }
 
 typedef struct resolver_ephemeral_find {
@@ -788,6 +816,34 @@ context_arg* aggregator_push_addr(context_arg *carg, char *dname, uint16_t rrtyp
 		new_carg->name = strdup(carg->name);
 	if (carg->ip_version)
 		new_carg->ip_version = carg->ip_version;
+	if (carg->context_ttl && carg->resolver) {
+		new_carg->context_ttl = carg->context_ttl;
+		new_carg->negative_test = carg->negative_test;
+		if (carg->key) {
+			free(new_carg->key);
+			new_carg->key = strdup(carg->key);
+		}
+		if (carg->namespace) {
+			if (new_carg->namespace && new_carg->namespace_allocated)
+				free(new_carg->namespace);
+			new_carg->namespace = strdup(carg->namespace);
+			new_carg->namespace_allocated = new_carg->namespace ? 1 : 0;
+		}
+		if (carg->labels) {
+			if (new_carg->labels)
+				labels_hash_free(new_carg->labels);
+			new_carg->labels = labels_dup(carg->labels);
+		}
+		if (carg->metricstransform)
+			new_carg->metricstransform = json_incref(carg->metricstransform);
+		if (carg->parser_handler == dns_handler && carg->url) {
+			host_aggregator_info *nshi = parse_url(carg->url, strlen(carg->url));
+			if (nshi) {
+				labels_hash_insert_nocache(new_carg->labels, "host", nshi->url);
+				url_free(nshi);
+			}
+		}
+	}
 
 	aconf_mesg_set(new_carg, buf, buflen);
 
@@ -796,7 +852,10 @@ context_arg* aggregator_push_addr(context_arg *carg, char *dname, uint16_t rrtyp
 	new_carg->resolver_timer.data = new_carg;
 	uv_timer_init(new_carg->loop, &new_carg->resolver_timer);
 	{
-		uint64_t repeat = new_carg->period ? new_carg->period : RESOLVER_QUERY_PERIOD_MS;
+		uint64_t repeat = 0;
+
+		if (!new_carg->context_ttl)
+			repeat = new_carg->period ? new_carg->period : RESOLVER_QUERY_PERIOD_MS;
 		uv_timer_start(&new_carg->resolver_timer, resolver_start, 0, repeat);
 	}
 
@@ -967,16 +1026,82 @@ void resolver_del_json(json_t *resolver)
 
 void resolver_del(context_arg *carg)
 {
+	int live;
+
 	if (!carg)
 		return;
 
 	aggregators_ht_unlink(carg);
 	carg_uv_detach_timers(carg);
-	resolver_rd_probe_free(carg);
-	free(carg->data);
-	carg->data = NULL;
-	carg->data_allocated = 0;
-	carg_free(carg);
+
+	live = resolver_handle_live((uv_handle_t *)&carg->resolver_timer);
+	if (live) {
+		carg->resolver_del_pending = 1;
+		carg->resolver_timer.data = carg;
+		if (live == 1) {
+			uv_timer_stop(&carg->resolver_timer);
+			uv_close((uv_handle_t *)&carg->resolver_timer, resolver_timer_handle_closed);
+		}
+		return;
+	}
+
+	resolver_del_free_carg(carg);
+}
+
+static int resolver_oneshot_transport_live(context_arg *carg)
+{
+	if (!carg)
+		return 0;
+	if (carg->lock)
+		return 1;
+	if (carg->resolver_udp_send_active)
+		return 1;
+	if ((carg->transport == APROTO_UDP || carg->proto == APROTO_UDP) &&
+	    carg->udp_client.loop && carg->udp_client.type != UV_UNKNOWN_HANDLE)
+		return 1;
+	if (carg->client.loop && carg->client.type != UV_UNKNOWN_HANDLE)
+		return 1;
+	return 0;
+}
+
+void resolver_oneshot_mark(context_arg *carg)
+{
+	if (!carg || !carg->resolver || !carg->context_ttl || carg->resolver_ephemeral)
+		return;
+
+	carg->remove_from_hash = 1;
+	if (carg->resolver_timer.loop &&
+	    !uv_is_closing((uv_handle_t *)&carg->resolver_timer))
+		uv_timer_stop(&carg->resolver_timer);
+}
+
+void resolver_oneshot_finish(context_arg *carg)
+{
+	int udp;
+
+	if (!carg || !carg->resolver || !carg->context_ttl || carg->resolver_ephemeral)
+		return;
+	if (aggregator_defer_close_del())
+		return;
+	if (!resolver_carg_in_aggregators(carg))
+		return;
+
+	carg->remove_from_hash = 1;
+	if (carg->resolver_timer.loop &&
+	    !uv_is_closing((uv_handle_t *)&carg->resolver_timer))
+		uv_timer_stop(&carg->resolver_timer);
+
+	udp = (carg->transport == APROTO_UDP || carg->proto == APROTO_UDP);
+	if (resolver_oneshot_transport_live(carg)) {
+		if (udp)
+			resolver_udp_halt(carg);
+		else
+			resolver_tcp_halt(carg);
+		if (resolver_oneshot_transport_live(carg))
+			return;
+	}
+
+	smart_aggregator_del(carg);
 }
 
 void resolver_probe_halt(context_arg *carg)

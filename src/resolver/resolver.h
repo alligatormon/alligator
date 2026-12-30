@@ -85,6 +85,14 @@ void resolver_init_client_timer(context_arg *carg, void* timer_callback);
 void dns_record_rule_push(char *dname, uint16_t rtype, void *data, uint64_t datalen, char *IP, uint64_t SIZE, uint64_t ttl);
 int dns_name_decode_ext(const char* buf, const char* msg, const char* end, char* domain);
 void resolver_del(context_arg *carg);
+/* Transport/timeout failure on a DNS /probe oneshot before dns_handler reports. */
+void resolver_dns_probe_fail_metric(context_arg *carg);
+/* /probe oneshot DNS: stop after one answer, timeout, or transport failure.
+ * Permanent resolver aggregates stay periodic. Defers free while UDP/TCP
+ * close callbacks still own the carg. */
+void resolver_oneshot_finish(context_arg *carg);
+/* Mark a /probe DNS oneshot done without freeing; UDP/TCP callbacks still own carg. */
+void resolver_oneshot_mark(context_arg *carg);
 void resolver_del_json(json_t *resolver);
 void dns_parser_push();
 void resolver_push_json(json_t *resolver);
