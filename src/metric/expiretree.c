@@ -524,8 +524,8 @@ void expire_purge(uint64_t key, char *namespace, namespace_struct *ns)
 	end = setrtime();
 	{
 		double expire_seconds = (double)getrtime_mcs(start, end, 0) / 1000000.0;
-		if (ac->nsdefault && ac->nsdefault->metrictree && ac->nsdefault->metrictree->count)
-			metric_update("alligator_gc_duration_seconds", NULL, &expire_seconds, DATATYPE_DOUBLE, NULL);
+		if (ac->internal_carg && ac->nsdefault && ac->nsdefault->metrictree && ac->nsdefault->metrictree->count)
+			metric_update("alligator_gc_duration_seconds", NULL, &expire_seconds, DATATYPE_DOUBLE, ac->internal_carg);
 	}
 
 	/* Only on corruption: expire_purge also runs from namespace_free, where
@@ -533,6 +533,7 @@ void expire_purge(uint64_t key, char *namespace, namespace_struct *ns)
 	if (orphans)
 	{
 		glog(L_ERROR, "expire purge on namespace '%s' left %"u64" expired entries whose metric could not be reached\n", ns->key, orphans);
-		metric_add_labels("alligator_expire_orphan_entries", &orphans, DATATYPE_UINT, NULL, "namespace", ns->key);
+		if (ac->internal_carg)
+			metric_add_labels("alligator_expire_orphan_entries", &orphans, DATATYPE_UINT, ac->internal_carg, "namespace", ns->key);
 	}
 }

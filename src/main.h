@@ -87,6 +87,10 @@ typedef struct system_string_node {
 	tommy_node node;
 } system_string_node;
 
+/* Process self-metrics. Fixed TTL; global ttl and config cannot change it. */
+#define INTERNAL_CARG_KEY "_internal"
+#define INTERNAL_CARG_TTL 60
+
 typedef struct aconf
 {
 	namespace_struct *nsdefault;
@@ -266,6 +270,7 @@ typedef struct aconf
 	pidfile_list *system_pidfile;
 	context_arg *system_carg;
 	uint8_t system_ttl_set; /* 1 after system { ttl … }; blocks later global ttl inherit */
+	context_arg *internal_carg; /* key _internal, ttl 60; not user-configurable */
 	context_arg *cadvisor_carg;
 	system_cpu_stats *scs;
 	match_rules *process_match;

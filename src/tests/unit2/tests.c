@@ -10,11 +10,13 @@
 #include <arpa/inet.h>
 #include <sys/stat.h>
 #include <events/context_arg.h>
+#include "main.h"
 #include "metric/namespace.h"
 #include "metric/metric_dump.h"
 #include "metric/labels.h"
 #include "metric/filter.h"
 #include "metric/metrictree.h"
+#include "alligator_version.h"
 #include "metric/percentile_heap.h"
 #include "common/rtime.h"
 #include "common/patricia.h"
@@ -1357,6 +1359,85 @@ static void test_metric_namespace_helper_paths(void)
     namespace_metric_family_set("ut_ns_helpers", NULL, "ut_help_metric", DATATYPE_DOUBLE, "help text");
     metric_family_metadata *meta = namespace_metric_family_get(ns, "ut_help_metric");
     assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, meta);
+}
+
+extern void general_loop_cb(uv_timer_t *handle);
+extern void namespaces_expire_foreach(void *funcarg, void *arg);
+
+static metric_node *ut_find_ns_metric(namespace_struct *ns, const char *name, const char *label, const char *value)
+{
+    alligator_ht *hash;
+    labels_t *labels;
+    metric_node *m;
+
+    if (!ns)
+        return NULL;
+    hash = alligator_ht_init(NULL);
+    if (label && value)
+        labels_hash_insert(hash, (char *)label, (char *)value);
+    labels = labels_initiate(ns, hash, (char *)name, NULL, ns, 0);
+    m = labels ? metric_find(ns->metrictree, labels) : NULL;
+    if (labels)
+        labels_head_free(labels);
+    return m;
+}
+
+static void test_internal_carg_ttl(void)
+{
+    int64_t saved_ttl = ac->ttl;
+    int64_t saved_system_ttl = ac->system_carg ? ac->system_carg->ttl : 0;
+    metric_node *m;
+    r_time now;
+    int64_t remain;
+    uint64_t val = 1;
+    string *om;
+
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, ac->internal_carg);
+    assert_equal_string(__FILE__, __FUNCTION__, __LINE__, INTERNAL_CARG_KEY, ac->internal_carg->key);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, INTERNAL_CARG_TTL, ac->internal_carg->ttl);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, ac->internal_carg->namespace == NULL);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, get_namespace_or_null(INTERNAL_CARG_KEY) == NULL);
+
+    ac->ttl = 3024000;
+    general_loop_cb(NULL);
+    namespaces_expire_foreach(NULL, ac->nsdefault);
+
+    m = ut_find_ns_metric(ac->nsdefault, "alligator_version", "version", ALLIGATOR_VERSION);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, m);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, m->expire_node);
+    now = setrtime();
+    remain = m->expire_node->key - (int64_t)now.sec;
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, remain > 0 && remain <= INTERNAL_CARG_TTL);
+
+    m = ut_find_ns_metric(ac->nsdefault, "alligator_sortplan_entries", "namespace", "default");
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, m);
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, m->expire_node);
+    remain = m->expire_node->key - (int64_t)now.sec;
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, remain > 0 && remain <= INTERNAL_CARG_TTL);
+
+    metric_add_labels("ut_internal_carg_probe", &val, DATATYPE_UINT, ac->internal_carg, "k", "v");
+    m = ut_find_ns_metric(ac->nsdefault, "ut_internal_carg_probe", "k", "v");
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, m);
+    remain = m->expire_node->key - (int64_t)setrtime().sec;
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, remain > 0 && remain <= INTERNAL_CARG_TTL);
+
+    metric_add_labels("ut_global_ttl_probe", &val, DATATYPE_UINT, NULL, "k", "v");
+    m = ut_find_ns_metric(ac->nsdefault, "ut_global_ttl_probe", "k", "v");
+    assert_ptr_notnull(__FILE__, __FUNCTION__, __LINE__, m);
+    remain = m->expire_node->key - (int64_t)setrtime().sec;
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, remain > INTERNAL_CARG_TTL);
+
+    http_api_v1(NULL, NULL, "{ \"ttl\": 3024000 }");
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, INTERNAL_CARG_TTL, ac->internal_carg->ttl);
+
+    om = string_new();
+    metric_str_build(NULL, om, 1, NULL);
+    assert_equal_int(__FILE__, __FUNCTION__, __LINE__, 1, om->s && strstr(om->s, "alligator_version") != NULL);
+    string_free(om);
+
+    ac->ttl = saved_ttl;
+    if (ac->system_carg)
+        ac->system_carg->ttl = saved_system_ttl;
 }
 
 static void test_labels_merge_dup_json_paths(void)
@@ -6785,6 +6866,7 @@ static void run_helpers_and_events_suites(void)
     test_entrypoint_collect_shutdown_paths();
     test_query_context_http_args_paths();
     test_metric_namespace_helper_paths();
+    test_internal_carg_ttl();
     test_labels_merge_dup_json_paths();
     test_labels_match_gen_groupkey_paths();
     test_labels_hash_insert_and_groupkey_paths();

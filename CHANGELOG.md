@@ -2,6 +2,8 @@ Changelog
 
 ## 3.5.0
 
+- **ttl:** process self-metrics (`alligator_version`, `alligator_expire_backptr_violations`, `alligator_sortplan_entries`, and the other general-loop series previously written with no context) use the immutable `_internal` context with a fixed 60s TTL. A large global `ttl` no longer keeps those series alive. They stay in the default namespace.
+
 - **cluster:** Maglev label `sharding_key` lookup uses `metrictree_hashfunc_get`, matching label HT inserts. The previous `tommy_strhash_u32` search missed labels on the default XXH3 hash, so a label-only `sharding_key` produced an empty Maglev key.
 
 - **probe:** `GET /probe` WebSocket and DNS kicks are oneshot. WebSocket kicks honor module `timeout`, emit `probe_success` on failure/timeout, and remove the aggregator after handshake, connect failure, or timeout (no reconnect). DNS `/probe` owns the query type, runs once via `resolver_timer`, and removes the resolver aggregator after the answer, timeout, or transport failure, with `probe_success` on transport failure; `resolver_timer` is closed before `carg_free`. Scheduled `aggregate { blackbox ws://… }` still reconnects. See `doc/probe.md`.

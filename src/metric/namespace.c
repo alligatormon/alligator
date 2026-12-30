@@ -558,6 +558,11 @@ void free_namespaces()
 	alligator_ht_foreach_arg(ac->_namespace, namespaces_free_foreach, NULL);
 	alligator_ht_done(ac->_namespace);
 	free(ac->_namespace);
+	if (ac->internal_carg) {
+		free(ac->internal_carg->key);
+		free(ac->internal_carg);
+		ac->internal_carg = NULL;
+	}
 }
 
 void ts_initialize()
@@ -606,6 +611,15 @@ void ts_initialize()
 	ns->expiretree = expiretree;
 	metrictree->labels_words_hash = labels_words_hash;
 	metrictree->sort_plan = sort_plan;
+
+	if (!ac->internal_carg) {
+		ac->internal_carg = calloc(1, sizeof(*ac->internal_carg));
+		if (ac->internal_carg) {
+			ac->internal_carg->key = strdup(INTERNAL_CARG_KEY);
+			ac->internal_carg->ttl = INTERNAL_CARG_TTL;
+			ac->internal_carg->curr_ttl = 0;
+		}
+	}
 
 	/* Daemon sets this in aggregate_ctx_init(); tests need it before parser_push(). */
 	if (!ac->aggregate_ctx)

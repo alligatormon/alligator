@@ -110,12 +110,12 @@ void general_loop_cb(uv_timer_t* handle)
 	general_loop_last_hrtime = now;
 	alligator_loop_delay_sum += delay;
 
-	metric_add_labels("alligator_version", &val, DATATYPE_UINT, NULL, "version", ALLIGATOR_VERSION);
-	metric_add_auto("alligator_metric_cache_hits_total", &ac->metric_cache_hits, DATATYPE_UINT, NULL);
-	metric_add_auto("alligator_metric_allocates_total", &ac->metric_allocates, DATATYPE_UINT, NULL);
-	metric_add_auto("alligator_metric_free_total", &ac->metric_freed, DATATYPE_UINT, NULL);
-	metric_add_auto("alligator_loop_delay_seconds", &delay, DATATYPE_DOUBLE, NULL);
-	metric_add_auto("alligator_loop_delay_seconds_total", &alligator_loop_delay_sum, DATATYPE_DOUBLE, NULL);
+	metric_add_labels("alligator_version", &val, DATATYPE_UINT, ac->internal_carg, "version", ALLIGATOR_VERSION);
+	metric_add_auto("alligator_metric_cache_hits_total", &ac->metric_cache_hits, DATATYPE_UINT, ac->internal_carg);
+	metric_add_auto("alligator_metric_allocates_total", &ac->metric_allocates, DATATYPE_UINT, ac->internal_carg);
+	metric_add_auto("alligator_metric_free_total", &ac->metric_freed, DATATYPE_UINT, ac->internal_carg);
+	metric_add_auto("alligator_loop_delay_seconds", &delay, DATATYPE_DOUBLE, ac->internal_carg);
+	metric_add_auto("alligator_loop_delay_seconds_total", &alligator_loop_delay_sum, DATATYPE_DOUBLE, ac->internal_carg);
 	cluster_oplog_stats_flush();
 	namespace_series_dropped_flush();
 }
@@ -129,8 +129,8 @@ void namespaces_expire_foreach(void *funcarg, void* arg)
 		uint64_t violations = expire_backptr_violations(ns->expiretree);
 		uint64_t plan_entries = ns->metrictree && ns->metrictree->sort_plan
 			? __atomic_load_n(&ns->metrictree->sort_plan->size, __ATOMIC_ACQUIRE) : 0;
-		metric_add_labels("alligator_expire_backptr_violations", &violations, DATATYPE_UINT, NULL, "namespace", ns->key);
-		metric_add_labels("alligator_sortplan_entries", &plan_entries, DATATYPE_UINT, NULL, "namespace", ns->key);
+		metric_add_labels("alligator_expire_backptr_violations", &violations, DATATYPE_UINT, ac->internal_carg, "namespace", ns->key);
+		metric_add_labels("alligator_sortplan_entries", &plan_entries, DATATYPE_UINT, ac->internal_carg, "namespace", ns->key);
 	}
 	/* After purge releases the tree lock: idle windowed quantiles emit 0. */
 	quantile_window_sweep(ns);
