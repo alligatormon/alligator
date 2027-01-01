@@ -113,7 +113,7 @@ wget -qO- http://192.168.1.1:1111/metrics | grep alligator_version
 
 Эта сборка OpenWrt линкуется с `libpcre2`; collectors PostgreSQL, Kafka, systemd, libvirt и eBPF выключены.
 
-CI: [`.github/workflows/openwrt.yml`](../../.github/workflows/openwrt.yml) собирает оба пакета в SDK OpenWrt 25.12 при каждом push в `master` и по тегам версии (`*.*.*`). `.apk` сохраняются как artifact workflow; сборка по тегу также прикрепляет их к GitHub Release.
+CI: [`.github/workflows/openwrt.yml`](../../.github/workflows/openwrt.yml) собирает оба пакета в SDK OpenWrt 25.12 по тегам версии (`*.*.*`) и прикрепляет `.apk` к GitHub Release.
 
 # Сборка
 В качестве системы сборки используется CMake. Зависимости поставляются через conan и git submodules.

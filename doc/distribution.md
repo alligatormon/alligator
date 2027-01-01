@@ -111,7 +111,7 @@ The default config listens on `192.168.1.1:1111` (OpenWrt LAN) and enables the `
 
 This OpenWrt build links `libpcre2` and leaves PostgreSQL, Kafka, systemd, libvirt, and eBPF collectors disabled.
 
-CI: [`.github/workflows/openwrt.yml`](../.github/workflows/openwrt.yml) builds both packages in the OpenWrt 25.12 SDK on every push to `master` and on version tags (`*.*.*`). The `.apk` files are workflow artifacts; tag builds also attach them to the GitHub Release.
+CI: [`.github/workflows/openwrt.yml`](../.github/workflows/openwrt.yml) builds both packages in the OpenWrt 25.12 SDK on version tags (`*.*.*`) and attaches the `.apk` files to the GitHub Release.
 
 # Build
 CMake is used as build system. Dependencies are supplied with conan and git submodules.
