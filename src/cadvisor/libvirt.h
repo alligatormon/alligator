@@ -1,6 +1,6 @@
 #pragma once
 
-#ifdef __linux__
+#if defined(__linux__) && !defined(ALLIGATOR_NO_LIBVIRT)
 #include <libvirt/libvirt.h>
 #include <libvirt/virterror.h>
 
@@ -50,8 +50,8 @@ typedef struct libvirt_library {
 	uv_lib_t *virGetLastError_lib;
 	virErrorPtr (*virGetLastError)(void);
 } libvirt_library;
-
-int libvirt(void);
 #else
 typedef struct libvirt_library libvirt_library;
 #endif
+
+int libvirt(void);

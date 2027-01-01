@@ -80,10 +80,13 @@ void get_conntrack_info()
 		};
 
 		msg = (struct msghdr) {
-			(void*)&nladdr, sizeof(nladdr),
-			iov, 1,
-			NULL, 0,
-			0
+			.msg_name = (void*)&nladdr,
+			.msg_namelen = sizeof(nladdr),
+			.msg_iov = iov,
+			.msg_iovlen = 1,
+			.msg_control = NULL,
+			.msg_controllen = 0,
+			.msg_flags = 0
 		};
 		status = recvmsg(fd, &msg, 0);
 		if (status < 0) {

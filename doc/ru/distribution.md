@@ -94,6 +94,27 @@ pkg add alligatormon-<version>-FreeBSD.pkg
 
 CI: [`.github/workflows/freebsd.yml`](../../.github/workflows/freebsd.yml) запускает VM FreeBSD 14 на GitHub-hosted Ubuntu по тегам версии (`*.*.*`). `.pkg` — artifact workflow и вложение GitHub Release. Self-managed GitLab runner с VirtualBox опционален — см. [ci-freebsd-virtualbox.md](../ci-freebsd-virtualbox.md).
 
+## OpenWrt
+Пакеты `.apk` для OpenWrt 25.12 публикуются в [GitHub Releases](https://github.com/alligatormon/alligator/releases). Имя пакета — `alligatormon`, установленная программа — `/usr/bin/alligator`.
+
+- OpenWrt One и другие платы **mediatek/filogic**: `alligatormon-<version>-openwrt-25.12-aarch64_cortex-a53.apk`
+- **x86_64** (`x86/64`): `alligatormon-<version>-openwrt-25.12-x86_64.apk`
+
+Ставьте файл под архитектуру устройства. Пакет `x86_64` на OpenWrt One не установится.
+
+```
+apk add --allow-untrusted ./alligatormon-<version>-openwrt-25.12-aarch64_cortex-a53.apk
+/etc/init.d/alligator enable
+/etc/init.d/alligator start
+wget -qO- http://192.168.1.1:1111/metrics | grep alligator_version
+```
+
+Конфиг по умолчанию слушает `192.168.1.1:1111` (LAN OpenWrt) и включает collectors `base`, `disk`, `wifi`, `network` и `smart`. Чтобы scrape шёл с другого адреса, измените `tcp` в `/etc/alligator.conf` и перезапустите сервис. `reload` перезапускает Alligator.
+
+Эта сборка OpenWrt линкуется с `libpcre2`; collectors PostgreSQL, Kafka, systemd, libvirt и eBPF выключены.
+
+CI: [`.github/workflows/openwrt.yml`](../../.github/workflows/openwrt.yml) собирает оба пакета в SDK OpenWrt 25.12 при каждом push в `master` и по тегам версии (`*.*.*`). `.apk` сохраняются как artifact workflow; сборка по тегу также прикрепляет их к GitHub Release.
+
 # Сборка
 В качестве системы сборки используется CMake. Зависимости поставляются через conan и git submodules.
 Для сборки выполните следующие команды:

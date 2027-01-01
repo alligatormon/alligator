@@ -4,7 +4,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/types.h>
+#include <stdint.h>
+#ifndef ALLIGATOR_NO_POSTGRESQL
 #include <libpq-fe.h>
+#endif
 
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -17,9 +20,12 @@ int postgresql_run(void* arg);
 int postgresql_poll_abandon(context_arg *carg);
 context_arg *postgresql_create_dbcarg_from_carg(context_arg *carg, char *cargname, char *url, char *ns);
 const char *postgresql_error_reason(const char *errmsg);
+#ifndef ALLIGATOR_NO_POSTGRESQL
 void postgresql_error_metric(PGconn *conn, context_arg *carg);
+#endif
 void postgresql_connect_ok(context_arg *carg, uint64_t ok);
 
+#ifndef ALLIGATOR_NO_POSTGRESQL
 typedef struct pq_library {
 	uv_lib_t *PQclear_lib;
 	void (*PQclear)(PGresult *res);
@@ -137,6 +143,9 @@ typedef struct postgresql_query_ctx {
 	query_node *qn;
 	char *database_class;
 } postgresql_query_ctx;
+#else
+typedef struct pq_library pq_library;
+#endif
 
 void postgresql_client_del(context_arg* carg);
 void postgresql_client_handler();

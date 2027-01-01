@@ -3,7 +3,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdio.h>
-#include <mm_malloc.h>
+#include <stdlib.h>
 #include <pthread.h>
 
 #define  MAGLEV_HASH_SIZE_MIN   211

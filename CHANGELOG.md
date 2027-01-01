@@ -8,6 +8,8 @@ Changelog
 
 - **probe:** `GET /probe` WebSocket and DNS kicks are oneshot. WebSocket kicks honor module `timeout`, emit `probe_success` on failure/timeout, and remove the aggregator after handshake, connect failure, or timeout (no reconnect). DNS `/probe` owns the query type, runs once via `resolver_timer`, and removes the resolver aggregator after the answer, timeout, or transport failure, with `probe_success` on transport failure; `resolver_timer` is closed before `carg_free`. Scheduled `aggregate { blackbox ws://… }` still reconnects. See `doc/probe.md`.
 
+- **otlp traces:** fixed a double free of the traces table on shutdown, which crashed Alligator on `SIGTERM` under musl.
+
 ## 3.4.2
 
 - **system / NVMe SMART:** the controller SMART/Health log is read from `/dev/nvmeX` with NSID `0xffffffff` (fallback `0`) and exported as `disk=nvmeX` `nsid=0`. Per-namespace SMART runs only when Identify Controller LPA bit 0 is set, and keeps `disk=nvmeXnY`. ioctl `< 0` is logged as errno; a positive return is the NVMe status. Temperature `0` K is skipped. See `doc/system.md`.

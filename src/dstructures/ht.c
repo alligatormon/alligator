@@ -1,5 +1,6 @@
 #ifdef __linux__
-/* pthread_rwlockattr_setkind_np / PTHREAD_RWLOCK_PREFER_READER_NP */
+/* pthread_rwlockattr_setkind_np / PTHREAD_RWLOCK_PREFER_READER_NP are
+ * glibc extensions; musl does not provide them. */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
@@ -10,7 +11,7 @@
 
 static void alligator_ht_rwlock_init(pthread_rwlock_t *rw)
 {
-#ifdef __linux__
+#if defined(__linux__) && defined(__GLIBC__)
 	pthread_rwlockattr_t attr;
 	if (pthread_rwlockattr_init(&attr) == 0) {
 		if (pthread_rwlockattr_setkind_np(&attr, PTHREAD_RWLOCK_PREFER_READER_NP) == 0

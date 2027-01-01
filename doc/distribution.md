@@ -92,6 +92,27 @@ There is no official FreeBSD ports/pkg repository entry yet. You can also build 
 
 CI: [`.github/workflows/freebsd.yml`](../.github/workflows/freebsd.yml) runs a FreeBSD 14 VM on a GitHub-hosted Ubuntu runner, on version tags (`*.*.*`). The `.pkg` is a workflow artifact and is attached to the GitHub Release. A self-managed VirtualBox GitLab runner is optional — see [ci-freebsd-virtualbox.md](ci-freebsd-virtualbox.md).
 
+## OpenWrt
+OpenWrt 25.12 `.apk` packages are published on [GitHub Releases](https://github.com/alligatormon/alligator/releases). The package name is `alligatormon`; the installed program is `/usr/bin/alligator`.
+
+- OpenWrt One and other **mediatek/filogic** boards: `alligatormon-<version>-openwrt-25.12-aarch64_cortex-a53.apk`
+- **x86_64** (`x86/64`): `alligatormon-<version>-openwrt-25.12-x86_64.apk`
+
+Install the file that matches the device architecture. An `x86_64` package does not install on OpenWrt One.
+
+```
+apk add --allow-untrusted ./alligatormon-<version>-openwrt-25.12-aarch64_cortex-a53.apk
+/etc/init.d/alligator enable
+/etc/init.d/alligator start
+wget -qO- http://192.168.1.1:1111/metrics | grep alligator_version
+```
+
+The default config listens on `192.168.1.1:1111` (OpenWrt LAN) and enables the `base`, `disk`, `wifi`, `network`, and `smart` collectors. To scrape from another address, edit `tcp` in `/etc/alligator.conf` and restart the service. `reload` restarts Alligator.
+
+This OpenWrt build links `libpcre2` and leaves PostgreSQL, Kafka, systemd, libvirt, and eBPF collectors disabled.
+
+CI: [`.github/workflows/openwrt.yml`](../.github/workflows/openwrt.yml) builds both packages in the OpenWrt 25.12 SDK on every push to `master` and on version tags (`*.*.*`). The `.apk` files are workflow artifacts; tag builds also attach them to the GitHub Release.
+
 # Build
 CMake is used as build system. Dependencies are supplied with conan and git submodules.
 To build use these commands:

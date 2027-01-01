@@ -1,0 +1,116 @@
+name: OpenWrt packages
+
+on:
+  push:
+    branches:
+      - master
+    tags:
+      - '*.*.*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-openwrt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - sdk: mediatek-filogic-openwrt-25.12
+            arch: aarch64_cortex-a53
+          - sdk: x86-64-openwrt-25.12
+            arch: x86_64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Pack sources with submodules
+        run: |
+          VERSION="$(sed -n 's/^set(VERSION \(.*\))/\1/p' src/CMakeLists.txt | head -n1)"
+          test -n "${VERSION}"
+          echo "ALLIGATOR_VERSION=${VERSION}" >> "${GITHUB_ENV}"
+          test -f src/external/avrl/vrl.h
+          test -f src/external/amtail/amtail_pcre.c
+          test -f src/external/libfyaml/CMakeLists.txt
+          test -f src/external/picohttpparser/picohttpparser.c
+          mkdir -p dist
+          tar --exclude=.git --exclude=src/build \
+            -czf "dist/alligatormon-${VERSION}-src.tar.gz" LICENSE src openwrt
+
+      - name: Build OpenWrt package
+        run: |
+          mkdir -p openwrt-out
+          # The SDK container runs as buildbot (uid 1000), not as the runner user.
+          chmod 0777 openwrt-out
+          docker run --rm \
+            --entrypoint /bin/bash \
+            -e ALLIGATOR_VERSION="${ALLIGATOR_VERSION}" \
+            -e OPENWRT_ARCH="${{ matrix.arch }}" \
+            -v "${GITHUB_WORKSPACE}/dist:/dist:ro" \
+            -v "${GITHUB_WORKSPACE}/openwrt-out:/out" \
+            "openwrt/sdk:${{ matrix.sdk }}" \
+            -lc '
+              set -euo pipefail
+              [ -d ./scripts ] || ./setup.sh
+              mkdir -p alligatormon-src package/alligatormon
+              tar -xzf "/dist/alligatormon-${ALLIGATOR_VERSION}-src.tar.gz" -C alligatormon-src
+              cp -a alligatormon-src/openwrt/alligatormon/. package/alligatormon/
+
+              # SDK images ship feeds.conf with the base feed, but core libraries
+              # such as openssl, jansson, zlib, pcre2 and libuuid are absent until
+              # that feed is updated and installed.
+              ./scripts/feeds update base packages
+              ./scripts/feeds install openssl jansson zlib pcre2 libuuid libuv libmaxminddb xxhash libatasmart
+
+              # The SDK selects every package and kernel module by default.
+              # Build only alligatormon and its dependencies.
+              cat >> .config <<EOF
+          # CONFIG_ALL is not set
+          # CONFIG_ALL_KMODS is not set
+          # CONFIG_ALL_NONSHARED is not set
+          CONFIG_PACKAGE_alligatormon=m
+          EOF
+              make defconfig
+              grep -E "^CONFIG_PACKAGE_alligatormon=" .config
+
+              for attempt in 1 2 3; do
+                make -j"$(nproc)" package/alligatormon/download && break
+                [ "${attempt}" -lt 3 ] || exit 1
+                sleep 10
+              done
+              # Ninja builds serially unless make gets -j.
+              make -j"$(nproc)" package/alligatormon/compile || make -j1 package/alligatormon/compile V=s
+
+              APK="$(find bin -path "*/${OPENWRT_ARCH}/*" -name "alligatormon-${ALLIGATOR_VERSION}-*.apk" | head -n1)"
+              test -n "${APK}"
+              BIN="build_dir/target-${OPENWRT_ARCH}_musl/alligatormon-${ALLIGATOR_VERSION}/.pkgdir/alligatormon/usr/bin/alligator"
+              test -f "${BIN}"
+              readelf -d "${BIN}" | tee /tmp/alligator.readelf
+              grep -q "libpcre2-8.so" /tmp/alligator.readelf
+              if grep -q "libpcre.so" /tmp/alligator.readelf; then
+                echo "binary still links PCRE1" >&2
+                exit 1
+              fi
+              OUT="alligatormon-${ALLIGATOR_VERSION}-openwrt-25.12-${OPENWRT_ARCH}.apk"
+              cp "${APK}" "/out/${OUT}"
+              ls -la /out
+            '
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: alligatormon-openwrt-${{ matrix.arch }}
+          if-no-files-found: error
+          path: openwrt-out/alligatormon-*-openwrt-25.12-${{ matrix.arch }}.apk
+
+      - name: Attach to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: openwrt-out/alligatormon-*-openwrt-25.12-${{ matrix.arch }}.apk
+          fail_on_unmatched_files: true

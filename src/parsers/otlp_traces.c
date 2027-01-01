@@ -2286,8 +2286,8 @@ void otlp_traces_free_all(void)
 {
 	if (!ac || !ac->otlp_traces)
 		return;
+	/* alligator_ht_forfree() already releases the inner table. */
 	alligator_ht_forfree(ac->otlp_traces, (void *)otlp_traces_node_free);
-	alligator_ht_done(ac->otlp_traces);
 	free(ac->otlp_traces);
 	ac->otlp_traces = NULL;
 }

@@ -48,7 +48,7 @@ int icmp_cmsg_hop_limit(struct msghdr *msg)
 #include <errno.h>
 #include <netdb.h>
 #include <sys/uio.h>
-#include </usr/include/netinet/ip_icmp.h>
+#include <netinet/ip_icmp.h>
 #include <netinet/icmp6.h>
 #include <arpa/inet.h>
 #include <unistd.h>
